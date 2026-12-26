@@ -1,11 +1,11 @@
-# Pik-2-PDF: one-day implementation kickoff
+# Punch Lens: one-day implementation kickoff
 
 You are the orchestration agent. Implement the MVP in this workspace. There is one day left. Begin execution after preflight; do not restart the product interview.
 
 ## Read first
 
 1. Applicable `AGENTS.md` instructions.
-2. `pik-2-pdf-playbook.md`, the implementation and acceptance contract.
+2. `Punch Lens playbook`, the implementation and acceptance contract.
 3. `mvp-alignment.md` and `CONTEXT.md`, the agreed decisions and vocabulary.
 4. `CABINET_PDF_HANDOFF.md`, the original technical baseline.
 5. `Orchestration-Playbook-Design-Guide.md`, execution guidance.

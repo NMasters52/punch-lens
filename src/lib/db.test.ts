@@ -14,7 +14,7 @@ import {
 } from './db';
 import { makePhotoInput, makePhotoSequence } from './db.testhelpers';
 
-const DB_NAME = 'pik-2-pdf';
+const DB_NAME = 'punch-lens';
 
 async function resetDatabase(): Promise<void> {
   await resetDbConnectionForTests();

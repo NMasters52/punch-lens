@@ -829,7 +829,7 @@ export function WalkApp({ deps }: WalkAppProps) {
       <main className="walk-page mx-auto min-h-dvh max-w-2xl border bg-surface p-4 pb-32 sm:px-6">
         <p className="text-sm">Loading walk…</p>
         <p className="text-sm" role="status">
-          {upgradeBlocked ? 'Close or reload any other Pik-2-PDF tabs to finish loading.' : null}
+          {upgradeBlocked ? 'Close or reload any other Punch Lens tabs to finish loading.' : null}
         </p>
       </main>
     );
@@ -846,7 +846,7 @@ export function WalkApp({ deps }: WalkAppProps) {
   return (
     <main className="walk-page mx-auto min-h-dvh max-w-2xl border bg-surface p-4 pb-32 sm:px-6">
       <header className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-2xl font-bold tracking-tight">Pik-2-PDF</h1>
+        <h1 className="text-2xl font-bold tracking-tight">Punch Lens</h1>
         <div className="ml-auto flex flex-wrap items-center gap-x-3">
           <SaveStatusBanner
             saveState={effectiveSaveState}

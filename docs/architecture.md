@@ -1,6 +1,6 @@
 # Architecture & Product Contract
 
-This document captures the durable product rules, PDF specification, persistence guarantees, and module layout for Pik-2-PDF.
+This document captures the durable product rules, PDF specification, persistence guarantees, and module layout for Punch Lens.
 
 ## Stack
 

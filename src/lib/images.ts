@@ -1,7 +1,7 @@
 // Image normalization (decode → orientation → resize → JPEG).
 // OWNED BY: images/PDF agent (images half). Keep exported signatures identical.
 //
-// Required semantics (pik-2-pdf-playbook.md, "Images and export"):
+// Required semantics (Punch Lens playbook, "Images and export"):
 // - Accept JPEG and PNG imports; must handle HEIC-origin iPad photos — verify
 //   real behavior, do not infer from filename or accept attribute.
 // - Apply EXIF orientation so photos are upright; preserve aspect ratio; no upscaling.

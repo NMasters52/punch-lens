@@ -16,7 +16,7 @@ afterEach(() => {
 
 async function waitForReady() {
   await waitFor(() =>
-    expect(screen.getByRole('heading', { name: /pik-2-pdf/i })).toBeInTheDocument(),
+    expect(screen.getByRole('heading', { name: /punch lens/i })).toBeInTheDocument(),
   );
   await waitFor(() =>
     expect(screen.queryByText(/loading walk/i)).not.toBeInTheDocument(),
@@ -512,8 +512,8 @@ describe('export edit cancellation on save failure (review fix)', () => {
 it('explains a blocked database upgrade and finishes loading when the old connection closes', async () => {
   const db = await import('../lib/db');
   await db.resetDbConnectionForTests();
-  await deleteDB('pik-2-pdf');
-  const previous = await openDB('pik-2-pdf', 1, {
+  await deleteDB('punch-lens');
+  const previous = await openDB('punch-lens', 1, {
     upgrade(database) {
       database.createObjectStore('walks', { keyPath: 'id' });
       database.createObjectStore('photos', { keyPath: 'id' }).createIndex('byWalkId', 'walkId');
@@ -523,7 +523,7 @@ it('explains a blocked database upgrade and finishes loading when the old connec
   const store = db.createWalkStore({ lockManager: db.createMemoryLockManager() });
   renderApp(buildTestDeps(store));
   try {
-    const message = 'Close or reload any other Pik-2-PDF tabs to finish loading.';
+    const message = 'Close or reload any other Punch Lens tabs to finish loading.';
     expect(await screen.findByText(message)).toHaveAttribute('role', 'status');
     previous.close();
     await waitForReady();
@@ -541,7 +541,7 @@ it('removes a recovered append from failed imports after retrying save', async (
   const db = await import('../lib/db');
   await db.resetDbConnectionForTests();
   await new Promise<void>((resolve, reject) => {
-    const req = indexedDB.deleteDatabase('pik-2-pdf');
+    const req = indexedDB.deleteDatabase('punch-lens');
     req.onsuccess = () => resolve();
     req.onerror = () => reject(req.error);
   });
@@ -658,7 +658,7 @@ describe('debounced note persistence and WebKit corruption regression (issue #3)
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
     const db = await import('../lib/db');
     await db.resetDbConnectionForTests();
-    await deleteDB('pik-2-pdf');
+    await deleteDB('punch-lens');
 
     const store = db.createWalkStore({ lockManager: db.createMemoryLockManager() });
     const exportedSnapshots: Array<{ notes: string[]; sizes: number[] }> = [];
@@ -725,7 +725,7 @@ describe('debounced note persistence and WebKit corruption regression (issue #3)
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
     const db = await import('../lib/db');
     await db.resetDbConnectionForTests();
-    await deleteDB('pik-2-pdf');
+    await deleteDB('punch-lens');
 
     const store = db.createWalkStore({ lockManager: db.createMemoryLockManager() });
     const snapshots: Array<{ notes: string[] }> = [];

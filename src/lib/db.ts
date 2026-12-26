@@ -1,6 +1,6 @@
 // Persistence layer (IndexedDB via `idb`).
 //
-// Required semantics (pik-2-pdf-playbook.md, "Data and persistence"):
+// Required semantics (Punch Lens playbook, "Data and persistence"):
 // - One current walk and up to three parked drafts. Image blobs in IndexedDB,
 //   never localStorage.
 // - Versioned schema, non-destructive migrations.
@@ -22,7 +22,7 @@
 //   visible state resets only after success.
 // - switchWalk changes the current and parked walks transactionally. A failed
 //   switch stays available for explicit retry without blocking later saves.
-// - Exclusive writer: acquireWriterLock() uses the Web Locks API ('pik-2-pdf-writer'
+// - Exclusive writer: acquireWriterLock() uses the Web Locks API ('punch-lens-writer'
 //   exclusive lock). Resolves false when another tab holds it → UI goes
 //   read-only. Must be tested.
 // - Recovery guarantee: the most recent acknowledged 'saved' state. hydrate()
@@ -166,11 +166,11 @@ export interface WalkStore {
   retryPendingSaves(): Promise<void>;
 }
 
-const DB_NAME = 'pik-2-pdf';
+const DB_NAME = 'punch-lens';
 const DB_VERSION = 4;
-const WRITER_LOCK = 'pik-2-pdf-writer';
+const WRITER_LOCK = 'punch-lens-writer';
 
-interface Pik2PdfDbSchema extends DBSchema {
+interface PunchLensDbSchema extends DBSchema {
   walks: {
     key: string;
     value: Walk;
@@ -263,7 +263,7 @@ export function createMemoryLockManager(): LockManagerLike & { _held: boolean } 
   } as LockManagerLike & { _held: boolean };
 }
 
-let sharedDbPromise: Promise<IDBPDatabase<Pik2PdfDbSchema>> | null = null;
+let sharedDbPromise: Promise<IDBPDatabase<PunchLensDbSchema>> | null = null;
 let upgradeBlocked = false;
 const upgradeBlockedListeners = new Set<() => void>();
 let legacyMigrationDone = false;
@@ -279,9 +279,9 @@ async function closeDatabase(): Promise<void> {
   }
 }
 
-function openDatabase(): Promise<IDBPDatabase<Pik2PdfDbSchema>> {
+function openDatabase(): Promise<IDBPDatabase<PunchLensDbSchema>> {
   if (!sharedDbPromise) {
-    sharedDbPromise = openDB<Pik2PdfDbSchema>(DB_NAME, DB_VERSION, {
+    sharedDbPromise = openDB<PunchLensDbSchema>(DB_NAME, DB_VERSION, {
       blocked() {
         upgradeBlocked = true;
         for (const listener of upgradeBlockedListeners) listener();
@@ -445,7 +445,7 @@ function hydrateExportEdit(stored: StoredExportEdit | undefined): ExportEdit | u
   };
 }
 
-async function ensureLegacyBlobsMigrated(db: IDBPDatabase<Pik2PdfDbSchema>): Promise<void> {
+async function ensureLegacyBlobsMigrated(db: IDBPDatabase<PunchLensDbSchema>): Promise<void> {
   if (legacyMigrationDone) return;
   if (legacyMigrationPromise) return legacyMigrationPromise;
 
@@ -1374,13 +1374,13 @@ class WalkStoreImpl implements WalkStore {
     }
   }
 
-  private async readCurrentWalk(db: IDBPDatabase<Pik2PdfDbSchema>): Promise<Walk | undefined> {
+  private async readCurrentWalk(db: IDBPDatabase<PunchLensDbSchema>): Promise<Walk | undefined> {
     const all = await db.transaction('walks').store.getAll();
     return all[0];
   }
 
   private async readPhotosForWalk(
-    db: IDBPDatabase<Pik2PdfDbSchema>,
+    db: IDBPDatabase<PunchLensDbSchema>,
     walkId: string,
   ): Promise<WalkPhoto[]> {
     const tx = db.transaction(['photos', 'photoBlobs']);

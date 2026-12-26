@@ -1,7 +1,7 @@
-// Shared contracts for Pik-2-PDF.
+// Shared contracts for Punch Lens.
 // COORDINATOR-OWNED: delegates must not edit this file. Request changes through
 // the coordinator. Contracts were fixed before the implementation wave; see
-// FRESH-CHAT-KICKOFF.md and pik-2-pdf-playbook.md for the behavior behind them.
+// FRESH-CHAT-KICKOFF.md and Punch Lens playbook for the behavior behind them.
 
 /** Hard per-walk photo limit (agreed product contract). */
 export const MAX_PHOTOS = 50;
