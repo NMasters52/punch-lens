@@ -1121,4 +1121,83 @@ describe('v4 photoBlobs separation, coalescing, GC, and migration (issue #3)', (
     await expect(parked).rejects.toMatchObject({ precondition: true });
     await expect(discarded).resolves.toMatchObject({ status: 'ok', walk: { id: walk.id } });
   });
+
+  it('persists reorderPhotos atomically, rejects stale ID lists without blocking queue, and survives drafts/exports', async () => {
+    const { store, walk } = await setupWalk('REORDER-1');
+    const p1 = await store.appendPhoto(makePhotoInput({ id: 'p1', note: 'first' }));
+    const p2 = await store.appendPhoto(makePhotoInput({ id: 'p2', note: 'second' }));
+    const p3 = await store.appendPhoto(makePhotoInput({ id: 'p3', note: 'third' }));
+
+    await store.reorderPhotos([p3.id, p1.id, p2.id]);
+    const hydrated = await createWalkStore().hydrate();
+    expect(hydrated.status).toBe('ok');
+    if (hydrated.status === 'ok') {
+      expect(hydrated.photos.map((p) => [p.id, p.order])).toEqual([
+        ['p3', 0],
+        ['p1', 1],
+        ['p2', 2],
+      ]);
+    }
+
+    // Mismatched ID list throws precondition without wedging the save queue.
+    await expect(store.reorderPhotos([p3.id, 'missing'])).rejects.toMatchObject({
+      precondition: true,
+    });
+    await store.updateNote(p3.id, 'moved to top');
+
+    // Survives park + reopen draft.
+    await store.switchWalk({ current: 'park' });
+    const reopened = await store.switchWalk({ current: 'none', draftId: walk.id });
+    expect(reopened.status).toBe('ok');
+    if (reopened.status === 'ok') {
+      expect(reopened.photos.map((p) => p.id)).toEqual(['p3', 'p1', 'p2']);
+      expect(reopened.photos[0]!.note).toBe('moved to top');
+    }
+  });
+
+  it('persists photo marks through updateMarks, updateNote, removePhoto, reorderPhotos, drafts, and recent exports', async () => {
+    const { store, walk } = await setupWalk('MARKS-1');
+    const p1 = await store.appendPhoto(makePhotoInput({ id: 'p1', note: 'hinge' }));
+    const p2 = await store.appendPhoto(makePhotoInput({ id: 'p2', note: 'door' }));
+
+    const marks = [
+      { id: 'm1', kind: 'arrow' as const, x1: 0.1, y1: 0.2, x2: 0.6, y2: 0.5, color: 'red' as const },
+      { id: 'm2', kind: 'circle' as const, cx: 0.5, cy: 0.5, rx: 0.2, ry: 0.2, color: 'yellow' as const },
+      { id: 'm3', kind: 'text' as const, x: 0.4, y: 0.8, text: 'Chip', color: 'white' as const },
+    ];
+    await store.updateMarks(p1.id, marks);
+    await store.updateNote(p1.id, 'hinge updated');
+    await store.reorderPhotos([p2.id, p1.id]);
+
+    const afterRemove = await store.removePhoto(p2.id);
+    expect(afterRemove).toHaveLength(1);
+    expect(afterRemove[0]!.marks).toEqual(marks);
+
+    // Save recent export & edit it -> marks survive both export snapshot and edit clone.
+    await store.saveRecentExport({
+      walk,
+      photos: afterRemove,
+      filename: 'marks.pdf',
+      pdf: new Blob(['pdf'], { type: 'application/pdf' }),
+    });
+    const exports = await store.listRecentExports();
+    expect(exports[0]!.photos[0]!.marks).toEqual(marks);
+
+    const editSession = await store.beginExportEdit(walk.id, { scrollY: 0 });
+    expect(editSession.status).toBe('ok');
+    if (editSession.status === 'ok') {
+      expect(editSession.photos[0]!.marks).toEqual(marks);
+      await store.updateMarks(editSession.photos[0]!.id, []);
+    }
+    await store.finishExportEdit({ filename: 'marks-cleared.pdf', pdf: new Blob(['pdf2'], { type: 'application/pdf' }) });
+
+    // Cleared marks on the edited export, original walk still has marks.
+    const updatedExports = await store.listRecentExports();
+    expect(updatedExports[0]!.photos[0]!.marks).toBeUndefined();
+    const hydrated = await createWalkStore().hydrate();
+    expect(hydrated.status).toBe('ok');
+    if (hydrated.status === 'ok') {
+      expect(hydrated.photos[0]!.marks).toEqual(marks);
+    }
+  });
 });

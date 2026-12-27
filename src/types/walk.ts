@@ -7,12 +7,55 @@
 export const MAX_PHOTOS = 50;
 /** Optional note length limit per photo (agreed product contract). */
 export const MAX_NOTE_CHARS = 200;
+/** Optional on-photo text label length limit. */
+export const MAX_MARK_TEXT_CHARS = 80;
 /** Normalized image long-edge cap in px; never upscale. */
 export const MAX_IMAGE_LONG_EDGE = 1600;
 /** Normalized JPEG quality. */
 export const JPEG_QUALITY = 0.8;
 
 export type WalkStatus = 'active' | 'paused';
+
+export type MarkColor = 'red' | 'yellow' | 'white' | 'black';
+
+/** Non-destructive normalized (0..1) vector annotation anchored to the photo's
+ *  post-EXIF width and height. */
+export type PhotoMark =
+  | {
+      id: string;
+      kind: 'line';
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      color: MarkColor;
+    }
+  | {
+      id: string;
+      kind: 'arrow';
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      color: MarkColor;
+    }
+  | {
+      id: string;
+      kind: 'circle';
+      cx: number;
+      cy: number;
+      rx: number;
+      ry: number;
+      color: MarkColor;
+    }
+  | {
+      id: string;
+      kind: 'text';
+      x: number;
+      y: number;
+      text: string;
+      color: MarkColor;
+    };
 
 /** One photo in the current walk. `blob` is the NORMALIZED JPEG copy — this
  *  app is not an original-photo archive. Persisted in IndexedDB only. */
@@ -26,6 +69,8 @@ export type WalkPhoto = {
   height: number;
   /** '' when absent. Never truncated silently; capped at MAX_NOTE_CHARS in UI input. */
   note: string;
+  /** Optional non-destructive vector markup overlays. */
+  marks?: PhotoMark[];
   /** Epoch ms at capture/import time. */
   createdAt: number;
   /** 0-based queue position; consecutive after removal (renumbered in the same transaction). */
@@ -80,6 +125,7 @@ export type PdfPhotoInput = {
   width: number;
   height: number;
   note: string;
+  marks?: PhotoMark[];
 };
 
 export type PdfRenderRequest = {

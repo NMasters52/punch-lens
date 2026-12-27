@@ -19,6 +19,7 @@ import {
 } from '../components/FailedImportList';
 import { JobIdField } from '../components/JobIdField';
 import { PauseResumeControls } from '../components/PauseResumeControls';
+import { PhotoMarkupDialog } from '../components/PhotoMarkupDialog';
 import { PhotoQueue } from '../components/PhotoQueue';
 import { RecentExportsDialog, openExport } from '../components/RecentExportsDialog';
 import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
@@ -30,6 +31,7 @@ import {
   canAcceptSelection,
   remainingPhotoCapacity,
   type HydrationResult,
+  type PhotoMark,
   type SaveState,
   type Walk,
   type WalkPhoto,
@@ -62,7 +64,15 @@ export function WalkApp({ deps }: WalkAppProps) {
   const storeCleanupRef = useRef<Promise<void>>(Promise.resolve());
   const cameraRef = useRef<HTMLInputElement>(null);
   const libraryRef = useRef<HTMLInputElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const exportInFlightRef = useRef(false);
+
+  const scrollWalkTo = useCallback((top: number) => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    if (typeof el.scrollTo === 'function') el.scrollTo(0, top);
+    el.scrollTop = top;
+  }, []);
   const importChainRef = useRef<Promise<void>>(Promise.resolve());
 
   const [hydrating, setHydrating] = useState(true);
@@ -95,6 +105,7 @@ export function WalkApp({ deps }: WalkAppProps) {
   const [recentBusy, setRecentBusy] = useState(false);
   const [recentError, setRecentError] = useState<string | null>(null);
   const [exportEdit, setExportEdit] = useState<ExportEdit>();
+  const [markingPhotoId, setMarkingPhotoId] = useState<string | null>(null);
   const restorePositionRef = useRef<ExportEdit | undefined>(undefined);
   const suspendedFailuresRef = useRef<FailedImport[]>([]);
   const draftRequestRef = useRef(0);
@@ -182,14 +193,17 @@ export function WalkApp({ deps }: WalkAppProps) {
     const position = restorePositionRef.current;
     if (!position) return;
     restorePositionRef.current = undefined;
+    const container = scrollContainerRef.current;
+    if (!container) return;
     const photo = position.photoId
-      ? document.querySelector(`[data-photo-id="${CSS.escape(position.photoId)}"]`)
+      ? container.querySelector<HTMLElement>(`[data-photo-id="${CSS.escape(position.photoId)}"]`)
       : null;
+    const containerTop = container.getBoundingClientRect().top;
     const top = photo
-      ? window.scrollY + photo.getBoundingClientRect().top - (position.photoOffset ?? 0)
+      ? container.scrollTop + (photo.getBoundingClientRect().top - containerTop) - (position.photoOffset ?? 0)
       : position.scrollY;
-    window.scrollTo(0, top);
-  }, [walk]);
+    scrollWalkTo(top);
+  }, [walk, scrollWalkTo]);
 
   const committedCount = photos.length;
   const additionsBlocked =
@@ -201,7 +215,12 @@ export function WalkApp({ deps }: WalkAppProps) {
   // Mutual exclusion (playbook: prevent import/export/clear races; disable
   // mutations during snapshot/export for this MVP).
   const exportLocked = inFlightCount > 0 || switchingWalk || removingIds.size > 0;
-  const mutationsLocked = exporting || walkPrompt !== null || recentPrompt !== null || switchingWalk;
+  const mutationsLocked =
+    exporting ||
+    walkPrompt !== null ||
+    recentPrompt !== null ||
+    switchingWalk ||
+    markingPhotoId !== null;
   // Block non-retry switches/edit transitions on 'save-failed', not transient
   // 'unsaved' flushes: note blur flushes synchronously on pointerdown before
   // click, and the store's single save queue orders transitions behind saves.
@@ -460,11 +479,13 @@ export function WalkApp({ deps }: WalkAppProps) {
     try {
       const remaining = await storeRef.current.removePhoto(photoId);
       // Merge, don't replace: preserve surviving in-memory Blob references and
-      // any newer note edits queued while the removal was pending.
+      // any newer note or mark edits queued while the removal was pending.
       setPhotos((prev) =>
         remaining.map((r) => {
           const newer = prev.find((p) => p.id === r.id);
-          return newer ? { ...r, blob: newer.blob, note: newer.note } : r;
+          return newer
+            ? { ...r, blob: newer.blob, note: newer.note, ...(newer.marks ? { marks: newer.marks } : {}) }
+            : r;
         }),
       );
     } finally {
@@ -474,6 +495,77 @@ export function WalkApp({ deps }: WalkAppProps) {
         return next;
       });
     }
+  };
+
+  const reorderDisabled =
+    readOnly ||
+    mutationsLocked ||
+    saveState === 'save-failed' ||
+    inFlightCount > 0 ||
+    removingIds.size > 0;
+
+  const handleReorderPhotos = (orderedPhotoIds: string[]) => {
+    if (reorderDisabled || !storeRef.current) return;
+    const currentSorted = [...photos].sort((a, b) => a.order - b.order);
+    if (
+      orderedPhotoIds.length !== currentSorted.length ||
+      orderedPhotoIds.every((id, index) => currentSorted[index]?.id === id)
+    ) {
+      return;
+    }
+    setPhotos((prev) => {
+      const byId = new Map(prev.map((p) => [p.id, p]));
+      const next: WalkPhoto[] = [];
+      for (let i = 0; i < orderedPhotoIds.length; i++) {
+        const photo = byId.get(orderedPhotoIds[i]!);
+        if (!photo) return prev;
+        next.push(photo.order === i ? photo : { ...photo, order: i });
+      }
+      return next;
+    });
+    void storeRef.current.reorderPhotos(orderedPhotoIds).catch(async (err) => {
+      if (err instanceof StorageError && err.precondition && storeRef.current) {
+        const hydration = await storeRef.current.hydrate().catch(() => null);
+        if (hydration?.status === 'ok') {
+          setWalk(hydration.walk);
+          setPhotos(hydration.photos);
+        }
+      }
+    });
+  };
+
+  const handleOpenMarkup = (photoId: string) => {
+    if (readOnly || mutationsLocked) return;
+    setMarkingPhotoId(photoId);
+  };
+
+  const handleSaveMarks = (photoId: string, nextMarks: PhotoMark[]) => {
+    setMarkingPhotoId(null);
+    if (readOnly || !storeRef.current) return;
+    const previousMarks = photos.find((p) => p.id === photoId)?.marks;
+    const normalizedMarks = nextMarks.length > 0 ? nextMarks.map((m) => ({ ...m })) : undefined;
+    setPhotos((prev) =>
+      prev.map((p) => {
+        if (p.id !== photoId) return p;
+        const next = { ...p };
+        if (normalizedMarks) next.marks = normalizedMarks;
+        else delete next.marks;
+        return next;
+      }),
+    );
+    void storeRef.current.updateMarks(photoId, nextMarks).catch((err) => {
+      if (err instanceof StorageError && err.precondition) {
+        setPhotos((cur) =>
+          cur.map((p) => {
+            if (p.id !== photoId) return p;
+            const restored = { ...p };
+            if (previousMarks) restored.marks = previousMarks;
+            else delete restored.marks;
+            return restored;
+          }),
+        );
+      }
+    });
   };
 
   const handlePause = async () => {
@@ -591,12 +683,17 @@ export function WalkApp({ deps }: WalkAppProps) {
   const beginExportEdit = async (id: string) => {
     const entry = recentExports.find(({ walk }) => walk.id === id);
     if (!entry || writeBusy || recentBusy || exportEdit) return;
-    const photo = Array.from(document.querySelectorAll<HTMLElement>('[data-photo-id]'))
-      .find((item) => item.getBoundingClientRect().bottom > 64);
+    const container = scrollContainerRef.current;
+    const containerTop = container?.getBoundingClientRect().top ?? 0;
+    const scrollY = container?.scrollTop ?? 0;
+    const photo = container
+      ? Array.from(container.querySelectorAll<HTMLElement>('[data-photo-id]'))
+          .find((item) => item.getBoundingClientRect().bottom > containerTop)
+      : undefined;
     const position = {
-      scrollY: window.scrollY,
-      photoId: window.scrollY > 0 ? photo?.dataset.photoId : undefined,
-      photoOffset: photo?.getBoundingClientRect().top,
+      scrollY,
+      photoId: scrollY > 0 ? photo?.dataset.photoId : undefined,
+      photoOffset: photo ? photo.getBoundingClientRect().top - containerTop : undefined,
       unstartedJobId: walk ? undefined : jobIdInput,
     };
     setRecentBusy(true);
@@ -610,7 +707,7 @@ export function WalkApp({ deps }: WalkAppProps) {
       resetExportArtifact();
       setRecentExports([]);
       setRecentPrompt(null);
-      window.scrollTo(0, 0);
+      scrollWalkTo(0);
     } catch {
       setRecentError('Could not open the export for editing. Try again.');
     } finally {
@@ -673,6 +770,7 @@ export function WalkApp({ deps }: WalkAppProps) {
             width: p.width,
             height: p.height,
             note: p.note,
+            ...(p.marks && p.marks.length > 0 ? { marks: p.marks } : {}),
           })),
         ),
       };
@@ -723,7 +821,7 @@ export function WalkApp({ deps }: WalkAppProps) {
       setRecentPrompt('replace');
       return;
     }
-    window.scrollTo(0, 0);
+    scrollWalkTo(0);
     void runExport();
   };
 
@@ -802,7 +900,7 @@ export function WalkApp({ deps }: WalkAppProps) {
       showWalk(next);
       resetExportArtifact();
       dismissWalkPrompt();
-      window.scrollTo(0, 0);
+      scrollWalkTo(0);
     } catch {
       setWalkSwitchError('Could not switch walks. Try again or keep editing.');
     } finally {
@@ -826,7 +924,7 @@ export function WalkApp({ deps }: WalkAppProps) {
 
   if (hydrating) {
     return (
-      <main className="walk-page mx-auto min-h-dvh max-w-2xl border bg-surface p-4 pb-32 sm:px-6">
+      <main className="walk-page mx-auto flex h-dvh max-w-2xl flex-col overflow-hidden border-x bg-surface px-4 pt-[max(1rem,env(safe-area-inset-top))] sm:px-6">
         <p className="text-sm">Loading walk…</p>
         <p className="text-sm" role="status">
           {upgradeBlocked ? 'Close or reload any other Punch Lens tabs to finish loading.' : null}
@@ -844,10 +942,83 @@ export function WalkApp({ deps }: WalkAppProps) {
       : saveState;
 
   return (
-    <main className="walk-page mx-auto min-h-dvh max-w-2xl border bg-surface p-4 pb-32 sm:px-6">
-      <header className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-2xl font-bold tracking-tight">Punch Lens</h1>
-        <div className="ml-auto flex flex-wrap items-center gap-x-3">
+    <main className="walk-page mx-auto flex h-dvh max-w-2xl flex-col overflow-hidden border-x bg-surface">
+      <div className="shrink-0 border-b border-border bg-surface px-4 pt-[max(.75rem,env(safe-area-inset-top))] sm:px-6">
+        <header className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <h1 className="text-2xl font-bold tracking-tight">Punch Lens</h1>
+          <div className="ml-auto flex flex-wrap items-center gap-x-3">
+            {effectiveSaveState !== 'save-failed' ? (
+              <SaveStatusBanner
+                saveState={effectiveSaveState}
+                error={saveError}
+                onRetry={handleRetrySave}
+                onRecoveryExport={() => runExport(true)}
+                retrying={retrySaveBusy}
+              />
+            ) : null}
+            <button
+              type="button"
+              className="min-h-11 px-2 text-sm font-medium underline underline-offset-4 disabled:opacity-50"
+              disabled={walkSwitchLocked}
+              onClick={() => {
+                setWalkPrompt({ kind: 'drafts' });
+                void loadDrafts();
+              }}
+            >
+              Drafts
+            </button>
+            <ThemeToggle />
+          </div>
+        </header>
+        <nav aria-label="Walk actions" className="walk-toolbar grid grid-cols-4 gap-2 py-2 text-sm">
+          <button
+            type="button"
+            disabled={readOnly || exportLocked || photos.length === 0 || mutationsLocked || (!!exportEdit && writeBusy)}
+            onClick={requestExport}
+          >
+            {exporting ? 'Generating PDF…' : exportEdit ? 'Export Edited PDF' : isRecoveryExport ? 'Recovery export PDF' : 'Export PDF'}
+          </button>
+          <button
+            type="button"
+            disabled={exportEdit ? cancelEditLocked || mutationsLocked : !hasCurrentWork || walkSwitchLocked}
+            onClick={() => {
+              if (exportEdit) {
+                setRecentError(null);
+                setRecentPrompt('cancel-edit');
+              } else {
+                setWalkPrompt({ kind: 'new' });
+              }
+            }}
+          >
+            {exportEdit ? 'Cancel edit' : 'New walk'}
+          </button>
+          <button
+            type="button"
+            disabled={!photos.length}
+            onClick={() => {
+              const el = scrollContainerRef.current;
+              if (el) scrollWalkTo(el.scrollHeight);
+            }}
+          >
+            Jump to bottom ↓
+          </button>
+          <button
+            type="button"
+            className="min-h-11 px-2 text-sm font-medium underline underline-offset-4 disabled:opacity-50"
+            disabled={mutationsLocked}
+            onClick={showRecentExports}
+          >
+            Recent exports
+          </button>
+        </nav>
+      </div>
+
+      <div
+        ref={scrollContainerRef}
+        data-testid="walk-scroll-container"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-4 py-3 sm:px-6"
+      >
+        {effectiveSaveState === 'save-failed' ? (
           <SaveStatusBanner
             saveState={effectiveSaveState}
             error={saveError}
@@ -855,119 +1026,86 @@ export function WalkApp({ deps }: WalkAppProps) {
             onRecoveryExport={() => runExport(true)}
             retrying={retrySaveBusy}
           />
-          <button
-            type="button"
-            className="min-h-11 px-2 text-sm font-medium underline underline-offset-4 disabled:opacity-50"
-            disabled={walkSwitchLocked}
-            onClick={() => {
-              setWalkPrompt({ kind: 'drafts' });
-              void loadDrafts();
-            }}
-          >
-            Drafts
-          </button>
-          <ThemeToggle />
-        </div>
-      </header>
-      <nav aria-label="Walk actions" className="walk-toolbar sticky top-0 z-10 mb-3 grid grid-cols-4 gap-2 border-b bg-surface py-2 text-sm">
-        <button
-          type="button"
-          disabled={readOnly || exportLocked || photos.length === 0 || mutationsLocked || (!!exportEdit && writeBusy)}
-          onClick={requestExport}
-        >
-          {exporting ? 'Generating PDF…' : exportEdit ? 'Export Edited PDF' : isRecoveryExport ? 'Recovery export PDF' : 'Export PDF'}
-        </button>
-        <button
-          type="button"
-          disabled={exportEdit ? cancelEditLocked || mutationsLocked : !hasCurrentWork || walkSwitchLocked}
-          onClick={() => {
-            if (exportEdit) {
-              setRecentError(null);
-              setRecentPrompt('cancel-edit');
-            } else {
-              setWalkPrompt({ kind: 'new' });
-            }
-          }}
-        >
-          {exportEdit ? 'Cancel edit' : 'New walk'}
-        </button>
-        <button type="button" disabled={!photos.length} onClick={() => window.scrollTo(0, document.documentElement.scrollHeight)}>
-          Jump to bottom ↓
-        </button>
-        <button
-          type="button"
-          className="min-h-11 px-2 text-sm font-medium underline underline-offset-4 disabled:opacity-50"
-          disabled={mutationsLocked}
-          onClick={showRecentExports}
-        >
-          Recent exports
-        </button>
-      </nav>
-      <p className="mb-4 text-xs text-muted">
-        Saved means on this device only — export and keep PDFs in Files as your backup.
-      </p>
-      {exportEdit && <p className="mb-2 text-sm font-medium">Editing a recent export</p>}
-      <ExportControls
-        exporting={exporting}
-        exportProgress={exportProgress}
-        exportError={exportError}
-        exportReady={exportFilename ? { filename: exportFilename } : null}
-        exportWarnings={exportWarnings}
-        onShare={handleShare}
-        onDownload={handleDownload}
-        onDismissExport={resetExportArtifact}
-        onRetryExport={() => isRecoveryExport ? void runExport(true) : requestExport()}
-      />
-
-
-      {readOnly ? <ReadOnlyBanner /> : null}
-
-
-
-      <JobIdField value={jobIdInput} onChange={handleJobIdChange} disabled={readOnly || mutationsLocked} />
-
-      <CapacityIndicator committedCount={committedCount} inFlightCount={inFlightCount} />
-
-      {capacityMessage ? (
-        <p className="mb-3 border border-foreground px-3 py-2 text-sm" role="alert">
-          {capacityMessage}
+        ) : null}
+        <p className="mb-4 text-xs text-muted">
+          Saved means on this device only — export and keep PDFs in Files as your backup.
         </p>
-      ) : null}
+        {exportEdit && <p className="mb-2 text-sm font-medium">Editing a recent export</p>}
+        <ExportControls
+          exporting={exporting}
+          exportProgress={exportProgress}
+          exportError={exportError}
+          exportReady={exportFilename ? { filename: exportFilename } : null}
+          exportWarnings={exportWarnings}
+          onShare={handleShare}
+          onDownload={handleDownload}
+          onDismissExport={resetExportArtifact}
+          onRetryExport={() => isRecoveryExport ? void runExport(true) : requestExport()}
+        />
+
+        {readOnly ? <ReadOnlyBanner /> : null}
+
+        <JobIdField value={jobIdInput} onChange={handleJobIdChange} disabled={readOnly || mutationsLocked} />
+
+        <CapacityIndicator committedCount={committedCount} inFlightCount={inFlightCount} />
+
+        {capacityMessage ? (
+          <p className="mb-3 border border-foreground px-3 py-2 text-sm" role="alert">
+            {capacityMessage}
+          </p>
+        ) : null}
+
+        <FailedImportList
+          failures={failedImports}
+          onRetry={retryFailedImport}
+          retryingKey={retryingImportKey}
+        />
+
+        {walk ? (
+          <PauseResumeControls
+            status={walkStatus}
+            onPause={handlePause}
+            onResume={handleResume}
+            disabled={readOnly || mutationsLocked}
+            busy={pauseBusy}
+          />
+        ) : null}
+
+        <PhotoQueue
+          photos={photos}
+          onNoteChange={handleNoteChange}
+          onNoteBlur={handleNoteBlur}
+          onRemove={handleRemove}
+          onMark={handleOpenMarkup}
+          onReorder={handleReorderPhotos}
+          disabled={readOnly || mutationsLocked}
+          reorderDisabled={reorderDisabled}
+          removingIds={removingIds}
+        />
+      </div>
 
       <CaptureControls
         cameraInputRef={cameraRef}
         libraryInputRef={libraryRef}
+        scrollContainerRef={scrollContainerRef}
         onCameraChange={handleFileSelection}
         onLibraryChange={handleFileSelection}
         disabled={additionsBlocked || mutationsLocked}
         disabledReason={captureDisabledReason}
       />
 
-      <FailedImportList
-        failures={failedImports}
-        onRetry={retryFailedImport}
-        retryingKey={retryingImportKey}
-      />
-
-      {walk ? (
-        <PauseResumeControls
-          status={walkStatus}
-          onPause={handlePause}
-          onResume={handleResume}
-          disabled={readOnly || mutationsLocked}
-          busy={pauseBusy}
-        />
-      ) : null}
-
-      <PhotoQueue
-        photos={photos}
-        onNoteChange={handleNoteChange}
-        onNoteBlur={handleNoteBlur}
-        onRemove={handleRemove}
-        disabled={readOnly || mutationsLocked}
-        removingIds={removingIds}
-      />
-
+      {markingPhotoId ? (() => {
+        const target = photos.find((p) => p.id === markingPhotoId);
+        if (!target) return null;
+        return (
+          <PhotoMarkupDialog
+            photo={target}
+            displayNumber={target.order + 1}
+            onSave={handleSaveMarks}
+            onClose={() => setMarkingPhotoId(null)}
+          />
+        );
+      })() : null}
       {recentPrompt && (
         <RecentExportsDialog
           mode={recentPrompt}
@@ -980,7 +1118,7 @@ export function WalkApp({ deps }: WalkAppProps) {
             if (!exportEdit || writeBusy || exportInFlightRef.current) return;
             if (downloadPrevious) openExport(exportEdit.previous, true);
             setRecentPrompt(null);
-            window.scrollTo(0, 0);
+            scrollWalkTo(0);
             void runExport();
           }}
           onCancelEdit={() => void cancelExportEdit()}

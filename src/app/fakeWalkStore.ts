@@ -1,7 +1,9 @@
 import { MAX_PARKED_DRAFTS, StorageError, type ExportEdit, type RecentExport, type WalkStore } from '../lib/db';
+import { cloneMarks } from '../lib/marks';
 import {
   MAX_PHOTOS,
   type HydrationResult,
+  type PhotoMark,
   type SaveState,
   type Walk,
   type WalkPhoto,
@@ -99,7 +101,11 @@ export function createFakeWalkStore(options: FakeWalkStoreOptions = {}): FakeWal
 
     hydrate: async () => {
       if (!walk) return { status: 'empty' as const };
-      return { status: 'ok' as const, walk: { ...walk }, photos: photos.map((p) => ({ ...p })) };
+      return {
+        status: 'ok' as const,
+        walk: { ...walk },
+        photos: photos.map((p) => ({ ...p, ...(p.marks ? { marks: cloneMarks(p.marks) } : {}) })),
+      };
     },
 
     createWalk: async (jobId: string) => {
@@ -144,10 +150,45 @@ export function createFakeWalkStore(options: FakeWalkStoreOptions = {}): FakeWal
       return photos.map((p) => ({ ...p }));
     },
 
+    reorderPhotos: async (orderedPhotoIds: string[]) => {
+      await enqueue(async () => {
+        if (!walk) throw new StorageError('unknown', 'No walk', { precondition: true });
+        const byId = new Map(photos.map((p) => [p.id, p]));
+        const unique = new Set(orderedPhotoIds);
+        if (
+          orderedPhotoIds.length !== photos.length ||
+          unique.size !== photos.length ||
+          orderedPhotoIds.some((id) => !byId.has(id))
+        ) {
+          throw new StorageError('unknown', 'Photo list changed', { precondition: true });
+        }
+        photos = orderedPhotoIds.map((id, index) => ({ ...byId.get(id)!, order: index }));
+        walk = { ...walk, updatedAt: Date.now() };
+      });
+    },
+
     updateNote: async (photoId: string, note: string) => {
       await enqueue(async () => {
         photos = photos.map((p) => (p.id === photoId ? { ...p, note } : p));
         if (walk) walk = { ...walk, updatedAt: Date.now() };
+      });
+    },
+
+    updateMarks: async (photoId: string, marks: PhotoMark[]) => {
+      await enqueue(async () => {
+        if (!walk) throw new StorageError('unknown', 'No walk', { precondition: true });
+        if (!photos.some((p) => p.id === photoId)) {
+          throw new StorageError('unknown', 'Photo not found', { precondition: true });
+        }
+        const normalized = cloneMarks(marks);
+        photos = photos.map((p) => {
+          if (p.id !== photoId) return p;
+          const next = { ...p };
+          if (normalized) next.marks = normalized;
+          else delete next.marks;
+          return next;
+        });
+        walk = { ...walk, updatedAt: Date.now() };
       });
     },
 

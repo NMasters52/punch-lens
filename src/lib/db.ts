@@ -29,8 +29,9 @@
 //   re-reads committed data for recovery export (no separate snapshot method).
 
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { HydrationResult, SaveState, Walk, WalkPhoto, WalkStatus } from '../types/walk';
+import type { HydrationResult, PhotoMark, SaveState, Walk, WalkPhoto, WalkStatus } from '../types/walk';
 import { MAX_PHOTOS } from '../types/walk';
+import { cloneMarks } from './marks';
 
 export type StorageErrorCode = 'quota' | 'transaction' | 'locked' | 'unknown';
 
@@ -133,8 +134,12 @@ export interface WalkStore {
   appendPhoto(photo: Omit<WalkPhoto, 'walkId'>): Promise<WalkPhoto>;
   /** Transactional removal + renumbering. Resolves remaining photos sorted by order. */
   removePhoto(photoId: string): Promise<WalkPhoto[]>;
+  /** Transactionally persist a new 0..n-1 photo order for the current walk. */
+  reorderPhotos(orderedPhotoIds: string[]): Promise<void>;
   /** Queue a note update (max MAX_NOTE_CHARS enforced upstream). */
   updateNote(photoId: string, note: string): Promise<void>;
+  /** Queue a non-destructive photo markup update. */
+  updateMarks(photoId: string, marks: PhotoMark[]): Promise<void>;
   /** Queue a job/lot ID update ('' allowed). */
   updateJobId(jobId: string): Promise<void>;
   /** Persist pause/resume. 'paused' waits for pending saves before resolving;
@@ -371,6 +376,7 @@ function bytesToBlob(bytes: ArrayBuffer | ArrayBufferView, type: string): Blob {
 }
 
 function stripPhotoBlob(photo: PhotoMetadata): PhotoMetadata {
+  const marks = cloneMarks(photo.marks);
   return {
     id: photo.id,
     walkId: photo.walkId,
@@ -378,6 +384,7 @@ function stripPhotoBlob(photo: PhotoMetadata): PhotoMetadata {
     width: photo.width,
     height: photo.height,
     note: photo.note,
+    ...(marks ? { marks } : {}),
     createdAt: photo.createdAt,
     order: photo.order,
   };
@@ -615,6 +622,9 @@ type QueueJob<T> = {
   label: string;
   notePhotoId?: string;
   updateNoteValue?: (note: string) => void;
+  marksPhotoId?: string;
+  updateMarksValue?: (marks: PhotoMark[]) => void;
+  updateReorderIds?: (orderedPhotoIds: string[]) => void;
   run: () => Promise<T>;
   waiters: QueueWaiter<T>[];
   retryOnFailure: boolean;
@@ -672,7 +682,10 @@ class WalkStoreImpl implements WalkStore {
     run: () => Promise<T>,
     retryOnFailure = true,
     abandonPending = false,
-    extra?: Pick<QueueJob<T>, 'notePhotoId' | 'updateNoteValue'>,
+    extra?: Pick<
+      QueueJob<T>,
+      'notePhotoId' | 'updateNoteValue' | 'marksPhotoId' | 'updateMarksValue' | 'updateReorderIds'
+    >,
   ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       if (this.blockedJob) {
@@ -864,6 +877,7 @@ class WalkStoreImpl implements WalkStore {
         await tx.done;
         throw new StorageError('quota', `Cannot exceed ${MAX_PHOTOS} photos`);
       }
+      const marks = cloneMarks(photo.marks);
       const metadata: PhotoMetadata = {
         id: photo.id,
         walkId: walk.id,
@@ -871,6 +885,7 @@ class WalkStoreImpl implements WalkStore {
         width: photo.width,
         height: photo.height,
         note: photo.note,
+        ...(marks ? { marks } : {}),
         createdAt: photo.createdAt,
         order: committedCount,
       };
@@ -928,12 +943,71 @@ class WalkStoreImpl implements WalkStore {
     });
   }
 
+  reorderPhotos(orderedPhotoIds: string[]): Promise<void> {
+    const nextIds = [...orderedPhotoIds];
+    for (let i = this.pending.length - 1; i >= 0; i--) {
+      const job = this.pending[i]!;
+      if (job.label !== 'reorderPhotos' && job.label !== 'updateNote' && job.label !== 'updateMarks' && job.label !== 'updateJobId') {
+        break;
+      }
+      if (job.label === 'reorderPhotos' && job.updateReorderIds) {
+        job.updateReorderIds(nextIds);
+        return new Promise<void>((resolve, reject) => {
+          (job as QueueJob<void>).waiters.push({ resolve, reject });
+        });
+      }
+    }
+
+    let latestOrder = nextIds;
+    return this.enqueue(
+      'reorderPhotos',
+      async () => {
+        await dbTestHooks.beforeQueuedTransaction?.('reorderPhotos');
+        const db = await openDatabase();
+        await ensureLegacyBlobsMigrated(db);
+        const walk = await this.readCurrentWalk(db);
+        if (!walk) {
+          throw new StorageError('unknown', 'No walk', { precondition: true });
+        }
+        const tx = db.transaction(['photos', 'walks'], 'readwrite');
+        const photoStore = tx.objectStore('photos');
+        const walkStore = tx.objectStore('walks');
+        const existing = await photoStore.index('byWalkId').getAll(walk.id);
+        const byId = new Map(existing.map((row) => [row.id, row]));
+        const uniqueIds = new Set(latestOrder);
+        if (
+          latestOrder.length !== existing.length ||
+          uniqueIds.size !== existing.length ||
+          latestOrder.some((id) => !byId.has(id))
+        ) {
+          await tx.done;
+          throw new StorageError('unknown', 'Photo list changed', { precondition: true });
+        }
+        for (let i = 0; i < latestOrder.length; i++) {
+          const row = byId.get(latestOrder[i]!)!;
+          if (row.order !== i) {
+            await photoStore.put({ ...row, order: i });
+          }
+        }
+        await walkStore.put({ ...walk, updatedAt: Date.now() });
+        await tx.done;
+      },
+      true,
+      false,
+      {
+        updateReorderIds: (ids) => {
+          latestOrder = ids;
+        },
+      },
+    );
+  }
+
   updateNote(photoId: string, note: string): Promise<void> {
     // Coalesce superseded note edits for the same photo while still pending in
     // the queue (never crossing a structural mutation).
     for (let i = this.pending.length - 1; i >= 0; i--) {
       const job = this.pending[i]!;
-      if (job.label !== 'updateNote' && job.label !== 'updateJobId') {
+      if (job.label !== 'updateNote' && job.label !== 'updateMarks' && job.label !== 'updateJobId') {
         break;
       }
       if (job.notePhotoId === photoId && job.updateNoteValue) {
@@ -971,6 +1045,57 @@ class WalkStoreImpl implements WalkStore {
         notePhotoId: photoId,
         updateNoteValue: (next) => {
           latestNote = next;
+        },
+      },
+    );
+  }
+
+  updateMarks(photoId: string, marks: PhotoMark[]): Promise<void> {
+    const cloned = cloneMarks(marks) ?? [];
+    for (let i = this.pending.length - 1; i >= 0; i--) {
+      const job = this.pending[i]!;
+      if (job.label !== 'updateMarks' && job.label !== 'updateNote' && job.label !== 'updateJobId') {
+        break;
+      }
+      if (job.marksPhotoId === photoId && job.updateMarksValue) {
+        job.updateMarksValue(cloned);
+        return new Promise<void>((resolve, reject) => {
+          (job as QueueJob<void>).waiters.push({ resolve, reject });
+        });
+      }
+    }
+
+    let latestMarks = cloned;
+    return this.enqueue(
+      'updateMarks',
+      async () => {
+        await dbTestHooks.beforeQueuedTransaction?.('updateMarks');
+        const db = await openDatabase();
+        await ensureLegacyBlobsMigrated(db);
+        const walk = await this.readCurrentWalk(db);
+        if (!walk) throw new StorageError('unknown', 'No walk', { precondition: true });
+        const tx = db.transaction(['photos', 'walks'], 'readwrite');
+        const photo = await tx.objectStore('photos').get(photoId);
+        if (!photo || photo.walkId !== walk.id) {
+          throw new StorageError('unknown', 'Photo not found', { precondition: true });
+        }
+        const normalizedMarks = cloneMarks(latestMarks);
+        const base = 'blob' in photo ? { ...photo } : stripPhotoBlob(photo);
+        if (normalizedMarks) {
+          base.marks = normalizedMarks;
+        } else {
+          delete base.marks;
+        }
+        await tx.objectStore('photos').put(base);
+        await tx.objectStore('walks').put({ ...walk, updatedAt: Date.now() });
+        await tx.done;
+      },
+      true,
+      false,
+      {
+        marksPhotoId: photoId,
+        updateMarksValue: (next) => {
+          latestMarks = next;
         },
       },
     );

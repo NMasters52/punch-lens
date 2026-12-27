@@ -40,6 +40,7 @@ describe('new walk and saved drafts', () => {
     await user.type(jobId(), 'Lot 42');
     await user.upload(libraryInput(), jpegFile('cabinet.jpg'));
     await screen.findByText('1 of 50 photos');
+    await user.click(button('Add note'));
     await user.type(note(), 'Check hinge alignment');
 
     await user.click(button('New walk'));
@@ -181,6 +182,7 @@ describe('notes', () => {
     await waitForReady();
     const library = libraryInput();
     await user.upload(library, [jpegFile('one.jpg')]);
+    await user.click(await screen.findByRole('button', { name: /^add note$/i }));
     const note = await screen.findByLabelText(/note/i);
     const long = 'x'.repeat(MAX_NOTE_CHARS + 40);
     await user.type(note, long);
@@ -455,7 +457,7 @@ describe('export lifecycle regressions (review fixes)', () => {
 
     await user.upload(libraryInput(), [jpegFile('a.jpg')]);
     await waitFor(() => expect(screen.getByText(/Photo 1/i)).toBeInTheDocument());
-    expect(screen.getByRole('status')).toHaveTextContent('Saved');
+    expect(within(screen.getByRole('banner')).getByRole('status')).toHaveTextContent('Saved');
 
     await user.click(screen.getByRole('button', { name: /^export pdf$/i }));
     await waitFor(() => expect(screen.getByText(/blob read failed/)).toBeInTheDocument());
@@ -489,6 +491,7 @@ describe('export edit cancellation on save failure (review fix)', () => {
     await screen.findByText(/editing a recent export/i);
 
     store.injectSaveFailure();
+    await user.click(await screen.findByRole('button', { name: /^add note$/i }));
     const note = await screen.findByLabelText(/note \(optional\)/i);
     await user.type(note, 'x');
     await screen.findByText(/save failed/i);
@@ -572,6 +575,10 @@ describe('debounced note persistence and WebKit corruption regression (issue #3)
     await waitForReady();
 
     await user.upload(libraryInput(), [jpegFile('a.jpg'), jpegFile('b.jpg')]);
+    const addButtons = await screen.findAllByRole('button', { name: /^add note$/i });
+    expect(addButtons).toHaveLength(2);
+    await user.click(addButtons[0]!);
+    await user.click(addButtons[1]!);
     const notes = await screen.findAllByLabelText(/note \(optional\)/i);
     expect(notes).toHaveLength(2);
 
@@ -587,7 +594,9 @@ describe('debounced note persistence and WebKit corruption regression (issue #3)
     fireEvent.blur(notes[0]!);
     await waitFor(() => expect(updateSpy).toHaveBeenCalledTimes(1));
     expect(updateSpy).toHaveBeenCalledWith(expect.any(String), 'Paint');
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/saved/i));
+    await waitFor(() =>
+      expect(within(screen.getByRole('banner')).getByRole('status')).toHaveTextContent(/saved/i),
+    );
 
     // Typing on photo 2 then hiding the document flushes immediately.
     fireEvent.change(notes[1]!, { target: { value: 'Trim' } });
@@ -624,6 +633,9 @@ describe('debounced note persistence and WebKit corruption regression (issue #3)
     await waitForReady();
 
     await user.upload(libraryInput(), [jpegFile('1.jpg'), jpegFile('2.jpg')]);
+    const addButtons = await screen.findAllByRole('button', { name: /^add note$/i });
+    await user.click(addButtons[0]!);
+    await user.click(addButtons[1]!);
     const notes = await screen.findAllByLabelText(/note \(optional\)/i);
     const urlsBeforeDelete = createUrlSpy.mock.calls.length;
 
@@ -689,6 +701,7 @@ describe('debounced note persistence and WebKit corruption regression (issue #3)
       await screen.findByText('5 of 50 photos');
 
       // Enter note on new Photo 1
+      await user.click(screen.getAllByRole('button', { name: /^add note$/i })[0]!);
       const firstNote = screen.getAllByLabelText(/note \(optional\)/i)[0]!;
       await user.type(firstNote, 'Paint TU');
 
@@ -758,6 +771,7 @@ describe('debounced note persistence and WebKit corruption regression (issue #3)
       db.resetDbTestHooks();
 
       // Type a note (stays in debounce) and immediately click Pause walk: must settle promptly without hanging.
+      await user.click(screen.getByRole('button', { name: /^add note$/i }));
       const note = screen.getByLabelText(/note \(optional\)/i);
       fireEvent.change(note, { target: { value: 'Unsaved while blocked' } });
       fireEvent.click(screen.getByRole('button', { name: /pause walk/i }));
@@ -771,6 +785,168 @@ describe('debounced note persistence and WebKit corruption regression (issue #3)
     } finally {
       cleanup();
       db.resetDbTestHooks();
+      await db.resetDbConnectionForTests();
+    }
+  });
+});
+
+describe('viewport scroll shell, reordering, and photo markup', () => {
+  it('scrolls the inner walk container for Jump to bottom and Back to top', async () => {
+    const store = createFakeWalkStore();
+    const { user } = renderApp(buildTestDeps(store));
+    await waitForReady();
+
+    await user.upload(libraryInput(), [jpegFile('one.jpg')]);
+    await screen.findByText('1 of 50 photos');
+
+    const container = screen.getByTestId('walk-scroll-container');
+    Object.defineProperty(container, 'scrollHeight', { configurable: true, value: 1200 });
+
+    const backToTop = screen.getByRole('button', { name: /back to top/i });
+    expect(backToTop).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: /jump to bottom/i }));
+    expect(container.scrollTop).toBe(1200);
+    fireEvent.scroll(container);
+    expect(backToTop).toBeEnabled();
+
+    await user.click(backToTop);
+    expect(container.scrollTop).toBe(0);
+    expect(backToTop).toBeDisabled();
+  });
+
+  it('moves a photo to the top, persists the new order, preserves blob URLs, and exports in the new order', async () => {
+    const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:reorder-${Math.random()}`);
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const db = await import('../lib/db');
+    await db.resetDbConnectionForTests();
+    await deleteDB('punch-lens');
+
+    const store = db.createWalkStore({ lockManager: db.createMemoryLockManager() });
+    const exportedNotes: string[][] = [];
+    const deps = buildTestDeps(store, {
+      normalize: async (file) => ({
+        blob: new Blob([new TextEncoder().encode(file.name)], { type: 'image/jpeg' }),
+        mimeType: 'image/jpeg',
+        width: 100,
+        height: 100,
+      }),
+      renderPdf: async (snapshot) => {
+        exportedNotes.push(snapshot.photos.map((p) => `${p.order}:${p.note}`));
+        return { bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]), filename: 'reordered.pdf' };
+      },
+    });
+
+    const { user } = renderApp(deps);
+    try {
+      await waitForReady();
+      await user.upload(libraryInput(), [jpegFile('a.jpg'), jpegFile('b.jpg'), jpegFile('c.jpg')]);
+      await screen.findByText('3 of 50 photos');
+
+      // Add a note on Photo 3 so we can track it clearly.
+      const addNoteButtons = screen.getAllByRole('button', { name: /^add note$/i });
+      await user.click(addNoteButtons[2]!);
+      await user.type(screen.getByLabelText(/note \(optional\)/i), 'Important punch item');
+      fireEvent.blur(screen.getByLabelText(/note \(optional\)/i));
+      await waitFor(() =>
+        expect(within(screen.getByRole('banner')).getByRole('status')).toHaveTextContent(/saved/i),
+      );
+
+      const urlsBeforeReorder = createUrlSpy.mock.calls.length;
+      const moveButtons = screen.getAllByRole('button', { name: /^move to top$/i });
+      // Photo 1 has no Move to top button; index 0 is Photo 2, index 1 is Photo 3.
+      expect(moveButtons).toHaveLength(2);
+      await user.click(moveButtons[1]!);
+
+      // No blob URLs recreated during reorder.
+      expect(createUrlSpy.mock.calls.length).toBe(urlsBeforeReorder);
+
+      // Photo 3 is now first in the list with its note intact.
+      const items = screen.getAllByRole('listitem');
+      expect(within(items[0]!).getByText('Photo 1')).toBeInTheDocument();
+      expect(within(items[0]!).getByLabelText(/note \(optional\)/i)).toHaveValue('Important punch item');
+
+      await user.click(screen.getByRole('button', { name: /^export pdf$/i }));
+      await waitFor(() => expect(screen.getByText(/PDF ready/i)).toBeInTheDocument());
+      expect(exportedNotes.at(-1)).toEqual(['1:Important punch item', '2:', '3:']);
+
+      const hydrated = await db.createWalkStore().hydrate();
+      expect(hydrated.status).toBe('ok');
+      if (hydrated.status === 'ok') {
+        expect(hydrated.photos.map((p) => p.note)).toEqual(['Important punch item', '', '']);
+      }
+    } finally {
+      cleanup();
+      await db.resetDbConnectionForTests();
+    }
+  });
+
+  it('adds markup to a photo, persists it in IndexedDB, and forwards marks to PDF export', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:mark-${Math.random()}`);
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const db = await import('../lib/db');
+    await db.resetDbConnectionForTests();
+    await deleteDB('punch-lens');
+
+    const store = db.createWalkStore({ lockManager: db.createMemoryLockManager() });
+    const exportedMarksCount: number[] = [];
+    const deps = buildTestDeps(store, {
+      normalize: async (file) => ({
+        blob: new Blob([new TextEncoder().encode(file.name)], { type: 'image/jpeg' }),
+        mimeType: 'image/jpeg',
+        width: 200,
+        height: 100,
+      }),
+      renderPdf: async (snapshot) => {
+        exportedMarksCount.push(snapshot.photos[0]?.marks?.length ?? 0);
+        return { bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]), filename: 'marked.pdf' };
+      },
+    });
+
+    const { user } = renderApp(deps);
+    try {
+      await waitForReady();
+      await user.upload(libraryInput(), [jpegFile('cabinet.jpg')]);
+      await screen.findByText('1 of 50 photos');
+
+      await user.click(screen.getByRole('button', { name: /^mark$/i }));
+      const canvas = await screen.findByTestId('markup-canvas');
+      vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({
+        x: 0,
+        y: 0,
+        left: 0,
+        top: 0,
+        right: 200,
+        bottom: 100,
+        width: 200,
+        height: 100,
+        toJSON: () => ({}),
+      });
+
+      await user.click(screen.getByRole('button', { name: /^text$/i }));
+      fireEvent.pointerDown(canvas, { pointerId: 1, isPrimary: true, clientX: 100, clientY: 50 });
+      await user.type(screen.getByLabelText(/label text/i), 'Touch up');
+      await user.click(screen.getByRole('button', { name: /^place$/i }));
+      await user.click(screen.getByRole('button', { name: /^done$/i }));
+
+      expect(await screen.findByRole('button', { name: /^mark \(1\)$/i })).toBeInTheDocument();
+      await waitFor(() =>
+        expect(within(screen.getByRole('banner')).getByRole('status')).toHaveTextContent(/saved/i),
+      );
+
+      await user.click(screen.getByRole('button', { name: /^export pdf$/i }));
+      await waitFor(() => expect(screen.getByText(/PDF ready/i)).toBeInTheDocument());
+      expect(exportedMarksCount).toEqual([1]);
+
+      const hydrated = await db.createWalkStore().hydrate();
+      expect(hydrated.status).toBe('ok');
+      if (hydrated.status === 'ok') {
+        expect(hydrated.photos[0]!.marks).toEqual([
+          expect.objectContaining({ kind: 'text', text: 'Touch up' }),
+        ]);
+      }
+    } finally {
+      cleanup();
       await db.resetDbConnectionForTests();
     }
   });

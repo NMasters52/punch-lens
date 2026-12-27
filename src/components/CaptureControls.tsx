@@ -3,6 +3,7 @@ import { useEffect, useId, useState, type RefObject } from 'react';
 type CaptureControlsProps = {
   cameraInputRef: RefObject<HTMLInputElement | null>;
   libraryInputRef: RefObject<HTMLInputElement | null>;
+  scrollContainerRef?: RefObject<HTMLElement | null>;
   onCameraChange: (files: FileList | null) => void;
   onLibraryChange: (files: FileList | null) => void;
   disabled: boolean;
@@ -12,6 +13,7 @@ type CaptureControlsProps = {
 export function CaptureControls({
   cameraInputRef,
   libraryInputRef,
+  scrollContainerRef,
   onCameraChange,
   onLibraryChange,
   disabled,
@@ -22,13 +24,32 @@ export function CaptureControls({
 
   const [atTop, setAtTop] = useState(true);
   useEffect(() => {
+    const el = scrollContainerRef?.current ?? null;
+    if (el) {
+      const update = () => setAtTop(el.scrollTop <= 0);
+      update();
+      el.addEventListener('scroll', update, { passive: true });
+      return () => el.removeEventListener('scroll', update);
+    }
     const update = () => setAtTop(window.scrollY <= 0);
     update();
     window.addEventListener('scroll', update, { passive: true });
     return () => window.removeEventListener('scroll', update);
-  }, []);
+  }, [scrollContainerRef]);
+
+  const handleBackToTop = () => {
+    const el = scrollContainerRef?.current ?? null;
+    if (el) {
+      if (typeof el.scrollTo === 'function') el.scrollTo(0, 0);
+      el.scrollTop = 0;
+      setAtTop(true);
+    } else {
+      window.scrollTo(0, 0);
+    }
+  };
+
   return (
-    <div className="capture-bar fixed inset-x-0 bottom-0 z-10 mx-auto max-w-2xl border-t border-border bg-surface px-4 pt-2 sm:px-6 pb-[max(.5rem,env(safe-area-inset-bottom))]">
+    <div className="capture-bar shrink-0 border-t border-border bg-surface px-4 pt-2 sm:px-6 pb-[max(.5rem,env(safe-area-inset-bottom))]">
       <div className="grid grid-cols-3 gap-2">
         <label
           htmlFor={cameraId}
@@ -72,7 +93,7 @@ export function CaptureControls({
             }}
           />
         </label>
-        <button type="button" disabled={atTop} onClick={() => window.scrollTo(0, 0)} className="border border-foreground px-1 text-sm disabled:opacity-50">Back to top ↑</button>
+        <button type="button" disabled={atTop} onClick={handleBackToTop} className="border border-foreground px-1 text-sm disabled:opacity-50">Back to top ↑</button>
       </div>
       {disabled && disabledReason ? (
         <p className="mt-2 text-sm text-muted">{disabledReason}</p>

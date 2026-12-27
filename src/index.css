@@ -65,6 +65,14 @@
 :root { color-scheme: light; }
 .dark { color-scheme: dark; }
 
+html,
+body,
+#root {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
 body {
   background: rgb(var(--background));
   color: rgb(var(--foreground));

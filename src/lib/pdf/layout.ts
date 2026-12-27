@@ -2,9 +2,27 @@
 // OWNED BY: images/PDF agent (pdf half). Keep exported signatures identical.
 
 import fontkit from '@pdf-lib/fontkit';
-import { PDFDocument, PDFFont, PDFPage, RGB, rgb } from 'pdf-lib';
-import type { PdfRenderRequest } from '../../types/walk';
+import {
+  LineCapStyle,
+  PDFDocument,
+  PDFFont,
+  PDFPage,
+  RGB,
+  clip,
+  closePath,
+  endPath,
+  fill,
+  lineTo,
+  moveTo,
+  popGraphicsState,
+  pushGraphicsState,
+  rectangle,
+  rgb,
+  setFillingRgbColor,
+} from 'pdf-lib';
+import type { PdfRenderRequest, PhotoMark } from '../../types/walk';
 import { MAX_NOTE_CHARS } from '../../types/walk';
+import { MARK_COLOR_PALETTE, clamp01, computeArrowGeometry, markStrokeMetrics } from '../marks';
 
 export const PAGE_WIDTH_PT = 612;
 export const PAGE_HEIGHT_PT = 792;
@@ -216,6 +234,192 @@ function collectGlyphWarnings(
   ];
 }
 
+function toPdfRgb(tuple: readonly [number, number, number]): RGB {
+  return rgb(tuple[0], tuple[1], tuple[2]);
+}
+
+function drawFilledTriangle(
+  page: PDFPage,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number,
+  color: readonly [number, number, number],
+) {
+  page.pushOperators(
+    pushGraphicsState(),
+    setFillingRgbColor(color[0], color[1], color[2]),
+    moveTo(x1, y1),
+    lineTo(x2, y2),
+    lineTo(x3, y3),
+    closePath(),
+    fill(),
+    popGraphicsState(),
+  );
+}
+
+function drawPhotoMarks(
+  page: PDFPage,
+  font: PDFFont,
+  marks: readonly PhotoMark[],
+  imgX: number,
+  imgY: number,
+  drawW: number,
+  drawH: number,
+) {
+  if (marks.length === 0) return;
+  const { strokeWidth, haloWidth, arrowHeadLength, arrowHeadHalfWidth, fontSize } =
+    markStrokeMetrics(drawW, drawH);
+
+  const toX = (nx: number) => imgX + clamp01(nx) * drawW;
+  const toY = (ny: number) => imgY + (1 - clamp01(ny)) * drawH;
+
+  page.pushOperators(
+    pushGraphicsState(),
+    rectangle(imgX, imgY, drawW, drawH),
+    clip(),
+    endPath(),
+  );
+
+  try {
+    for (const mark of marks) {
+      const palette = MARK_COLOR_PALETTE[mark.color] ?? MARK_COLOR_PALETTE.red;
+      const strokeColor = toPdfRgb(palette.strokeRgb);
+      const haloColor = toPdfRgb(palette.haloRgb);
+
+      if (mark.kind === 'line') {
+        const start = { x: toX(mark.x1), y: toY(mark.y1) };
+        const end = { x: toX(mark.x2), y: toY(mark.y2) };
+        page.drawLine({
+          start,
+          end,
+          thickness: haloWidth,
+          color: haloColor,
+          lineCap: LineCapStyle.Round,
+        });
+        page.drawLine({
+          start,
+          end,
+          thickness: strokeWidth,
+          color: strokeColor,
+          lineCap: LineCapStyle.Round,
+        });
+      } else if (mark.kind === 'arrow') {
+        const x1 = toX(mark.x1);
+        const y1 = toY(mark.y1);
+        const x2 = toX(mark.x2);
+        const y2 = toY(mark.y2);
+        const geom = computeArrowGeometry(x1, y1, x2, y2, arrowHeadLength, arrowHeadHalfWidth);
+        if (!geom) continue;
+        const haloGeom = computeArrowGeometry(
+          x1,
+          y1,
+          x2,
+          y2,
+          arrowHeadLength + haloWidth * 0.5,
+          arrowHeadHalfWidth + haloWidth * 0.4,
+        );
+        page.drawLine({
+          start: { x: x1, y: y1 },
+          end: { x: geom.shaftEndX, y: geom.shaftEndY },
+          thickness: haloWidth,
+          color: haloColor,
+          lineCap: LineCapStyle.Round,
+        });
+        if (haloGeom) {
+          drawFilledTriangle(
+            page,
+            haloGeom.tipX,
+            haloGeom.tipY,
+            haloGeom.leftX,
+            haloGeom.leftY,
+            haloGeom.rightX,
+            haloGeom.rightY,
+            palette.haloRgb,
+          );
+        }
+        page.drawLine({
+          start: { x: x1, y: y1 },
+          end: { x: geom.shaftEndX, y: geom.shaftEndY },
+          thickness: strokeWidth,
+          color: strokeColor,
+          lineCap: LineCapStyle.Round,
+        });
+        drawFilledTriangle(
+          page,
+          geom.tipX,
+          geom.tipY,
+          geom.leftX,
+          geom.leftY,
+          geom.rightX,
+          geom.rightY,
+          palette.strokeRgb,
+        );
+      } else if (mark.kind === 'circle') {
+        const cx = toX(mark.cx);
+        const cy = toY(mark.cy);
+        const rx = Math.max(0.5, mark.rx * drawW);
+        const ry = Math.max(0.5, mark.ry * drawH);
+        page.drawEllipse({
+          x: cx,
+          y: cy,
+          xScale: rx,
+          yScale: ry,
+          borderWidth: haloWidth,
+          borderColor: haloColor,
+        });
+        page.drawEllipse({
+          x: cx,
+          y: cy,
+          xScale: rx,
+          yScale: ry,
+          borderWidth: strokeWidth,
+          borderColor: strokeColor,
+        });
+      } else if (mark.kind === 'text') {
+        const label = mark.text.trim();
+        if (!label) continue;
+        const padX = fontSize * 0.45;
+        const padY = fontSize * 0.25;
+        let textSize = fontSize;
+        let textWidth = font.widthOfTextAtSize(label, textSize);
+        const maxInnerW = Math.max(12, drawW - padX * 2 - 4);
+        if (textWidth > maxInnerW) {
+          textSize = Math.max(4.5, (textSize * maxInnerW) / textWidth);
+          textWidth = font.widthOfTextAtSize(label, textSize);
+        }
+        const pillW = textWidth + padX * 2;
+        const pillH = textSize + padY * 2;
+        const rawX = toX(mark.x) - pillW / 2;
+        const rawY = toY(mark.y) - pillH / 2;
+        const pillX = Math.max(imgX + 1, Math.min(imgX + drawW - pillW - 1, rawX));
+        const pillY = Math.max(imgY + 1, Math.min(imgY + drawH - pillH - 1, rawY));
+
+        page.drawRectangle({
+          x: pillX,
+          y: pillY,
+          width: pillW,
+          height: pillH,
+          color: toPdfRgb(palette.pillFillRgb),
+          borderColor: toPdfRgb(palette.pillBorderRgb),
+          borderWidth: Math.max(0.75, strokeWidth * 0.4),
+        });
+        page.drawText(label, {
+          x: pillX + padX,
+          y: pillY + padY + textSize * 0.14,
+          size: textSize,
+          font,
+          color: toPdfRgb(palette.pillTextRgb),
+        });
+      }
+    }
+  } finally {
+    page.pushOperators(popGraphicsState());
+  }
+}
+
 export async function renderPdfBytes(
   request: PdfRenderRequest,
   onProgress?: (info: { photosDone: number; totalPhotos: number }) => void,
@@ -244,6 +448,11 @@ export async function renderPdfBytes(
   const glyphWarnings = collectGlyphWarnings(fkFont, [
     jobId,
     ...photos.map((p) => p.note),
+    ...photos.flatMap((p) =>
+      (p.marks ?? [])
+        .filter((m): m is Extract<PhotoMark, { kind: 'text' }> => m.kind === 'text')
+        .map((m) => m.text),
+    ),
   ]);
 
   const totalPages = pageCount(photos.length);
@@ -315,12 +524,17 @@ export async function renderPdfBytes(
         imageBoxWidth,
         photoImageBoxHeight,
       );
+      const imgX = x + TILE_PADDING_PT + offsetX;
+      const imgY = yBottom + noteBlockHeight + TILE_PADDING_PT + offsetY;
       page.drawImage(jpg, {
-        x: x + TILE_PADDING_PT + offsetX,
-        y: yBottom + noteBlockHeight + TILE_PADDING_PT + offsetY,
+        x: imgX,
+        y: imgY,
         width: drawW,
         height: drawH,
       });
+      if (photo.marks && photo.marks.length > 0) {
+        drawPhotoMarks(page, font, photo.marks, imgX, imgY, drawW, drawH);
+      }
 
       // --- note: baselines top-down so wrapped lines read in order ---
       const noteBlockTop = yBottom + noteBlockHeight - TILE_PADDING_PT;

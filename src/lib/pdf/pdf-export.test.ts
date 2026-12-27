@@ -289,4 +289,49 @@ describe('note layout regressions (review fixes)', () => {
     });
     expect(accentsOnly.warnings).toBeUndefined();
   });
+
+  it('renders line, arrow, circle, and text marks into the PDF and warns on missing mark glyphs', async () => {
+    const photos = makePhotos(2);
+    photos[0]!.marks = [
+      { id: 'm1', kind: 'line', x1: 0.1, y1: 0.1, x2: 0.9, y2: 0.2, color: 'red' },
+      { id: 'm2', kind: 'arrow', x1: 0.2, y1: 0.8, x2: 0.6, y2: 0.4, color: 'yellow' },
+      { id: 'm3', kind: 'circle', cx: 0.5, cy: 0.5, rx: 0.2, ry: 0.15, color: 'white' },
+      { id: 'm4', kind: 'text', x: 0.5, y: 0.85, text: 'Dent here', color: 'black' },
+    ];
+    photos[1]!.marks = [
+      { id: 'm5', kind: 'text', x: 0.5, y: 0.5, text: 'Fix 🧰', color: 'red' },
+    ];
+
+    const result = await renderPdfBytes({
+      type: 'render',
+      jobId: JOB_ID,
+      walkCreatedAt: TS,
+      photos,
+      fontBytes,
+    });
+    expect(result.warnings?.[0]).toContain('🧰');
+
+    const pdf = await loadPdf(result.bytes);
+    expect(pdf.numPages).toBe(1);
+    const page = await pdf.getPage(1);
+    const text = await pageText(page);
+    expect(text).toContain('Dent here');
+    expect(text).toContain('Fix');
+
+    // Clipping + vector path drawing operators were emitted on the page
+    // (more constructPath ops than an unmarked render of the same photos).
+    const unmarked = await renderPdfBytes({
+      type: 'render',
+      jobId: JOB_ID,
+      walkCreatedAt: TS,
+      photos: makePhotos(2),
+      fontBytes,
+    });
+    const unmarkedOps = await (await (await loadPdf(unmarked.bytes)).getPage(1)).getOperatorList();
+    const ops = await page.getOperatorList();
+    expect(ops.fnArray).toContain(OPS.clip);
+    expect(ops.fnArray.filter((op) => op === OPS.constructPath).length).toBeGreaterThan(
+      unmarkedOps.fnArray.filter((op) => op === OPS.constructPath).length,
+    );
+  });
 });
