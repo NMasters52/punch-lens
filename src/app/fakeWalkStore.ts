@@ -220,6 +220,8 @@ export function createFakeWalkStore(options: FakeWalkStoreOptions = {}): FakeWal
 
     listRecentExports: async () => [...recentExports.values()].reverse(),
 
+    getRecentExport: async (walkId) => recentExports.get(walkId),
+
     saveRecentExport: async (entry) => {
       recentExports.delete(entry.walk.id);
       recentExports.set(entry.walk.id, { ...entry, exportedAt: ++exportOrder });
@@ -300,6 +302,24 @@ export function createFakeWalkStore(options: FakeWalkStoreOptions = {}): FakeWal
         if (current === 'park' && walk) drafts.set(walk.id, { walk, photos });
         walk = draft ? { ...draft.walk, status: 'active' } : null;
         photos = draft?.photos ?? [];
+      });
+      return store.hydrate();
+    },
+
+    restoreWalk: async (restoredWalk, restoredPhotos) => {
+      await enqueue(async () => {
+        if (walk) {
+          throw new StorageError('unknown', 'A walk is already active.', { precondition: true });
+        }
+        walk = { ...restoredWalk };
+        photos = [...restoredPhotos]
+          .sort((a, b) => a.order - b.order)
+          .map((photo, index) => ({
+            ...photo,
+            walkId: restoredWalk.id,
+            order: index,
+            ...(photo.marks ? { marks: cloneMarks(photo.marks) } : {}),
+          }));
       });
       return store.hydrate();
     },

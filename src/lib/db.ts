@@ -149,6 +149,7 @@ export interface WalkStore {
   /** Transactional full clear of walk + photos. Caller confirms first. */
   clearWalk(): Promise<void>;
   listRecentExports(): Promise<RecentExport[]>;
+  getRecentExport(walkId: string): Promise<RecentExport | undefined>;
   saveRecentExport(entry: Omit<RecentExport, 'exportedAt'>): Promise<void>;
   getExportEdit(): Promise<ExportEdit | undefined>;
   beginExportEdit(id: string, position: Omit<ExportEdit, 'previous'>): Promise<HydrationResult>;
@@ -161,6 +162,8 @@ export interface WalkStore {
   listDrafts(): Promise<ParkedDraft[]>;
   /** Park or discard the current walk and optionally reopen a parked draft in one commit. */
   switchWalk(options: SwitchWalkOptions): Promise<HydrationResult>;
+  /** Transactionally restore a previously cleared walk and its photos (for Undo). */
+  restoreWalk(walk: Walk, photos: WalkPhoto[]): Promise<HydrationResult>;
   /** Subscribe to SaveState transitions. Emits the current state immediately.
    *  Returns an unsubscribe function. */
   subscribeSaveState(
@@ -1175,6 +1178,12 @@ class WalkStoreImpl implements WalkStore {
     return entries.map(hydrateRecentExport).sort((a, b) => b.exportedAt - a.exportedAt);
   }
 
+  async getRecentExport(walkId: string): Promise<RecentExport | undefined> {
+    const db = await openDatabase();
+    const entry = await db.get('recentExports', walkId);
+    return entry ? hydrateRecentExport(entry) : undefined;
+  }
+
   saveRecentExport(entry: Omit<RecentExport, 'exportedAt'>): Promise<void> {
     return this.enqueue('saveRecentExport', async () => {
       await dbTestHooks.beforeQueuedTransaction?.('saveRecentExport');
@@ -1447,6 +1456,55 @@ class WalkStoreImpl implements WalkStore {
         await tx.done.catch(() => undefined);
         throw err;
       }
+    }, false);
+  }
+
+  restoreWalk(walk: Walk, photos: WalkPhoto[]): Promise<HydrationResult> {
+    return this.enqueue('restoreWalk', async () => {
+      await dbTestHooks.beforeQueuedTransaction?.('restoreWalk');
+      const db = await openDatabase();
+      await ensureLegacyBlobsMigrated(db);
+      const existing = await this.readCurrentWalk(db);
+      if (existing) {
+        throw new StorageError('unknown', 'A walk is already active.', { precondition: true });
+      }
+      const ordered = sortPhotos(photos).map((photo, index) => ({
+        ...photo,
+        walkId: walk.id,
+        order: index,
+        ...(photo.marks ? { marks: cloneMarks(photo.marks) } : {}),
+      }));
+      const byteEntries = await Promise.all(
+        ordered.map(async (photo) => ({
+          id: photo.id,
+          bytes: await blobToArrayBuffer(photo.blob),
+        })),
+      );
+      const restoredWalk = { ...walk };
+      const tx = db.transaction(['walks', 'photos', 'photoBlobs'], 'readwrite');
+      try {
+        await tx.objectStore('walks').put(restoredWalk);
+        const photoStore = tx.objectStore('photos');
+        const photoBlobStore = tx.objectStore('photoBlobs');
+        for (let i = 0; i < ordered.length; i += 1) {
+          await photoStore.put(stripPhotoBlob(ordered[i]!));
+          await photoBlobStore.put(byteEntries[i]!.bytes, byteEntries[i]!.id);
+        }
+        await tx.done;
+      } catch (err) {
+        try {
+          tx.abort();
+        } catch {
+          // The browser may have already aborted the transaction.
+        }
+        await tx.done.catch(() => undefined);
+        throw err;
+      }
+      return {
+        status: 'ok',
+        walk: restoredWalk,
+        photos: ordered,
+      };
     }, false);
   }
 
