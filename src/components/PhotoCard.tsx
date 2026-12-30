@@ -1,3 +1,4 @@
+import { Actions } from './Actions';
 import { useEffect, useRef, useState, type ButtonHTMLAttributes, type CSSProperties } from 'react';
 import { flushSync } from 'react-dom';
 import { MAX_NOTE_CHARS, type WalkPhoto } from '../types/walk';
@@ -92,7 +93,7 @@ export function PhotoCard({
             disabled={dragDisabled}
             aria-label={`Drag to reorder Photo ${displayNumber}`}
             title="Drag to reorder"
-            className={`mt-1 inline-flex min-h-11 min-w-9 shrink-0 touch-none items-center justify-center rounded border border-border text-muted hover:border-foreground hover:text-foreground focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-foreground disabled:cursor-not-allowed disabled:opacity-40 ${
+            className={`mt-1 inline-flex min-h-11 min-w-9 shrink-0 touch-none items-center justify-center rounded text-muted hover:border-foreground hover:text-foreground focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-foreground disabled:cursor-not-allowed disabled:opacity-40 ${
               dragDisabled ? '' : 'cursor-grab active:cursor-grabbing'
             } ${handleClassName ?? ''}`}
             {...handleRest}
@@ -115,15 +116,37 @@ export function PhotoCard({
           marks={photo.marks}
         />
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-medium">Photo {displayNumber}</p>
-          <div className="mt-2 flex flex-wrap gap-2">
+          <div className="flex items-center justify-between">
+            <p className="text-sm font-semibold">Photo {displayNumber}</p>
+            <Actions photo={displayNumber}>
+              {onMoveToTop && displayNumber > 1 ? (
+                <button
+                  type="button"
+                  disabled={!canMoveToTop}
+                  onClick={() => onMoveToTop(photo.id)}
+                  className="min-h-11 text-sm font-medium underline underline-offset-4 disabled:opacity-50"
+                >
+                  Move to top
+                </button>
+              ) : null}
+              <button
+                type="button"
+                disabled={disabled || removing}
+                onClick={() => onRemove(photo.id)}
+                className="text-danger-foreground min-h-11 text-sm font-medium underline underline-offset-4 disabled:opacity-50"
+              >
+                {removing ? 'Removing…' : 'Remove photo'}
+              </button>
+            </Actions>
+          </div>
+          <div className="flex flex-wrap gap-x-4">
             {!noteOpen ? (
               <button
                 ref={addNoteButtonRef}
                 type="button"
                 disabled={disabled}
                 onClick={handleOpenNote}
-                className="min-h-11 border border-foreground px-3 py-1 text-sm focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-foreground disabled:opacity-50"
+                className="min-h-11 text-sm font-medium underline underline-offset-4 disabled:opacity-50"
               >
                 Add note
               </button>
@@ -132,7 +155,7 @@ export function PhotoCard({
                 type="button"
                 disabled={disabled}
                 onClick={handleHideNote}
-                className="min-h-11 border border-foreground px-3 py-1 text-sm focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-foreground disabled:opacity-50"
+                className="min-h-11 text-sm font-medium underline underline-offset-4 disabled:opacity-50"
               >
                 Hide note
               </button>
@@ -142,29 +165,11 @@ export function PhotoCard({
                 type="button"
                 disabled={disabled || removing}
                 onClick={() => onMark(photo.id)}
-                className="min-h-11 border border-foreground px-3 py-1 text-sm focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-foreground disabled:opacity-50"
+                className="min-h-11 text-sm font-medium underline underline-offset-4 disabled:opacity-50"
               >
                 {markCount > 0 ? `Mark (${markCount})` : 'Mark'}
               </button>
             ) : null}
-            {onMoveToTop && displayNumber > 1 ? (
-              <button
-                type="button"
-                disabled={!canMoveToTop}
-                onClick={() => onMoveToTop(photo.id)}
-                className="min-h-11 border border-foreground px-3 py-1 text-sm focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-foreground disabled:opacity-50"
-              >
-                Move to top
-              </button>
-            ) : null}
-            <button
-              type="button"
-              disabled={disabled || removing}
-              onClick={() => onRemove(photo.id)}
-              className="min-h-11 border border-foreground px-3 py-1 text-sm focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-foreground disabled:opacity-50"
-            >
-              {removing ? 'Removing…' : 'Remove photo'}
-            </button>
           </div>
         </div>
       </div>

@@ -22,38 +22,31 @@ export function CaptureControls({
   const cameraId = useId();
   const libraryId = useId();
 
-  const [atTop, setAtTop] = useState(true);
+  const [jump, setJump] = useState<'top' | 'bottom' | null>(null);
   useEffect(() => {
-    const el = scrollContainerRef?.current ?? null;
-    if (el) {
-      const update = () => setAtTop(el.scrollTop <= 0);
-      update();
-      el.addEventListener('scroll', update, { passive: true });
-      return () => el.removeEventListener('scroll', update);
-    }
-    const update = () => setAtTop(window.scrollY <= 0);
+    const el = scrollContainerRef?.current;
+    if (!el) return;
+    const update = () => {
+      const distance = el.scrollHeight - el.clientHeight;
+      setJump(distance <= 1 ? null : el.scrollTop > distance / 2 ? 'top' : 'bottom');
+    };
     update();
-    window.addEventListener('scroll', update, { passive: true });
-    return () => window.removeEventListener('scroll', update);
+    el.addEventListener('scroll', update, { passive: true });
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null;
+    observer?.observe(el);
+    if (el.firstElementChild) observer?.observe(el.firstElementChild);
+    return () => {
+      el.removeEventListener('scroll', update);
+      observer?.disconnect();
+    };
   }, [scrollContainerRef]);
-
-  const handleBackToTop = () => {
-    const el = scrollContainerRef?.current ?? null;
-    if (el) {
-      if (typeof el.scrollTo === 'function') el.scrollTo(0, 0);
-      el.scrollTop = 0;
-      setAtTop(true);
-    } else {
-      window.scrollTo(0, 0);
-    }
-  };
 
   return (
     <div className="capture-bar shrink-0 border-t border-border bg-surface px-4 pt-2 sm:px-6 pb-[max(.5rem,env(safe-area-inset-bottom))]">
-      <div className="grid grid-cols-3 gap-2">
+      <div className="flex gap-2">
         <label
           htmlFor={cameraId}
-          className={`inline-flex cursor-pointer items-center justify-center border border-foreground px-1 py-3 text-sm font-medium focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-foreground ${
+          className={`inline-flex flex-1 cursor-pointer items-center justify-center border border-foreground px-1 py-3 text-sm font-medium focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-foreground ${
             disabled ? 'cursor-not-allowed opacity-50' : ''
           }`}
         >
@@ -74,7 +67,7 @@ export function CaptureControls({
         </label>
         <label
           htmlFor={libraryId}
-          className={`inline-flex cursor-pointer items-center justify-center border border-foreground px-1 py-3 text-sm font-medium focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-foreground ${
+          className={`inline-flex flex-1 cursor-pointer items-center justify-center border border-foreground px-1 py-3 text-sm font-medium focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-foreground ${
             disabled ? 'cursor-not-allowed opacity-50' : ''
           }`}
         >
@@ -93,7 +86,19 @@ export function CaptureControls({
             }}
           />
         </label>
-        <button type="button" disabled={atTop} onClick={handleBackToTop} className="border border-foreground px-1 text-sm disabled:opacity-50">Back to top ↑</button>
+        {jump && (
+          <button
+            type="button"
+            aria-label={jump === 'top' ? 'Back to top' : 'Jump to bottom'}
+            className="min-w-11 rounded-lg text-xl"
+            onClick={() => {
+              const el = scrollContainerRef?.current;
+              if (el) el.scrollTop = jump === 'top' ? 0 : el.scrollHeight;
+            }}
+          >
+            {jump === 'top' ? '↑' : '↓'}
+          </button>
+        )}
       </div>
       {disabled && disabledReason ? (
         <p className="mt-2 text-sm text-muted">{disabledReason}</p>

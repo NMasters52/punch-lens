@@ -94,7 +94,7 @@ export function ThemeToggle() {
       title={`Switch to ${next} mode`}
       className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border border-foreground p-2 text-foreground"
     >
-      {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
+      {theme === 'dark' ? <SunIcon /> : <MoonIcon />} Switch to {next} mode
     </button>
   );
 }

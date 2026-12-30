@@ -120,3 +120,35 @@ body {
   border-color: rgb(var(--primary));
   color: rgb(var(--primary-foreground));
 }
+
+.actions {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(14rem, 95vw);
+  padding: .375rem;
+  background: rgb(var(--card));
+  color: rgb(var(--foreground));
+  border: 1px solid rgb(var(--border));
+  border-radius: .75rem;
+  box-shadow: 0 8px 30px rgb(0 0 0 / .2);
+}
+.actions button {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: .5rem;
+  width: 100%;
+  min-height: 44px;
+  padding: .5rem .75rem;
+  border: none;
+  border-radius: .5rem;
+  text-decoration: none;
+  font-size: .875rem;
+  font-weight: 500;
+}
+.actions button:enabled:hover { background: rgb(var(--foreground) / .08); }
+.actions > div { margin: 0; }
+.capture-bar label, .walk-toolbar > button { border-radius: .625rem; }
+.actions button + .text-danger-foreground { border-top: 1px solid rgb(var(--border)); }
+.actions button:disabled { opacity: .5; }

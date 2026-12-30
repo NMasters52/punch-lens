@@ -43,11 +43,12 @@ describe('new walk and saved drafts', () => {
     await user.click(button('Add note'));
     await user.type(note(), 'Check hinge alignment');
 
-    await user.click(button('New walk'));
+    // jsdom does not activate native popover triggers. Query the menu contents directly.
+    await user.click(screen.getByRole('button', { hidden: true, name: 'New walk' }));
     await user.click(button('Keep editing'));
     expect(note()).toHaveValue('Check hinge alignment');
 
-    await user.click(button('New walk'));
+    await user.click(screen.getByRole('button', { hidden: true, name: 'New walk' }));
     await user.click(button('Save draft'));
     await screen.findByText('No photos yet');
     expect(jobId()).toHaveValue('');
@@ -55,14 +56,14 @@ describe('new walk and saved drafts', () => {
       expect.objectContaining({ jobId: 'Lot 42', photoCount: 1 }),
     ]);
 
-    await user.click(screen.getByRole('button', { name: /^drafts/i }));
+    await user.click(screen.getByRole('button', { hidden: true, name: /^drafts/i }));
     const drafts = await screen.findByRole('dialog', { name: /saved drafts/i });
     await user.click(within(drafts).getByRole('button', { name: /lot 42/i }));
     await screen.findByText('1 of 50 photos');
     expect(jobId()).toHaveValue('Lot 42');
     expect(note()).toHaveValue('Check hinge alignment');
 
-    await user.click(button('New walk'));
+    await user.click(screen.getByRole('button', { hidden: true, name: 'New walk' }));
     await user.click(button('Discard walk'));
     await screen.findByText('No photos yet');
     expect(await store.listDrafts()).toEqual([]);
@@ -240,7 +241,7 @@ describe('pause and resume', () => {
     });
     const { user } = renderApp(buildTestDeps(store));
     await waitForReady();
-    await user.click(screen.getByRole('button', { name: /pause walk/i }));
+    await user.click(screen.getByRole('button', { hidden: true, name: /pause walk/i }));
     expect(await screen.findByText(/walk paused/i)).toBeInTheDocument();
     expect(libraryInput()).toBeDisabled();
 
@@ -272,12 +273,12 @@ describe('clear walk confirmation', () => {
     });
     const { user } = renderApp(buildTestDeps(store));
     await waitForReady();
-    await user.click(screen.getByRole('button', { name: /^new walk$/i }));
+    await user.click(screen.getByRole('button', { hidden: true, name: /^new walk$/i }));
     const dialog = await screen.findByRole('dialog');
     await user.click(within(dialog).getByRole('button', { name: /keep editing/i }));
     expect(screen.getByText(/Photo 1/i)).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /^new walk$/i }));
+    await user.click(screen.getByRole('button', { hidden: true, name: /^new walk$/i }));
     await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^discard walk$/i }));
     await waitFor(() => expect(screen.getByText(/no photos yet/i)).toBeInTheDocument());
     expect(store.getPhotos()).toHaveLength(0);
@@ -424,9 +425,9 @@ describe('export lifecycle regressions (review fixes)', () => {
 
     slowPhase = 'render';
     await user.click(screen.getByRole('button', { name: /^export pdf$/i }));
-    const removeButtons = await screen.findAllByRole('button', { name: /^remove photo$/i });
+    const removeButtons = await screen.findAllByRole('button', { hidden: true, name: /^remove photo$/i });
     expect(removeButtons[0]).toBeDisabled();
-    expect(screen.getByRole('button', { name: /^new walk$/i })).toBeDisabled();
+    expect(screen.getByRole('button', { hidden: true, name: /^new walk$/i })).toBeDisabled();
 
     await waitFor(() => expect(screen.getByText(/PDF ready/i)).toBeInTheDocument());
     expect(removeButtons[0]).toBeEnabled();
@@ -485,7 +486,7 @@ describe('export edit cancellation on save failure (review fix)', () => {
     await waitFor(() => expect(screen.getByText(/PDF ready/i)).toBeInTheDocument());
     await user.click(screen.getByRole('button', { name: /dismiss/i }));
 
-    await user.click(screen.getByRole('button', { name: /recent exports/i }));
+    await user.click(screen.getByRole('button', { hidden: true, name: /recent exports/i }));
     const history = await screen.findByRole('dialog', { name: /recent exports/i });
     await user.click(within(history).getByRole('button', { name: /edit walk/i }));
     await screen.findByText(/editing a recent export/i);
@@ -498,7 +499,7 @@ describe('export edit cancellation on save failure (review fix)', () => {
 
     // The fix: Cancel edit stays reachable despite the failed autosave, and
     // the discard path restores the interrupted walk.
-    const cancel = screen.getByRole('button', { name: /^cancel edit$/i });
+    const cancel = screen.getByRole('button', { hidden: true, name: /^cancel edit$/i });
     expect(cancel).toBeEnabled();
     await user.click(cancel);
     const confirm = await screen.findByRole('dialog', { name: /discard edits/i });
@@ -641,7 +642,7 @@ describe('debounced note persistence and WebKit corruption regression (issue #3)
 
     // Type a pending note on photo 1, then delete photo 1 before debounce fires.
     fireEvent.change(notes[0]!, { target: { value: 'Doomed note' } });
-    const removeButtons = screen.getAllByRole('button', { name: /^remove photo$/i });
+    const removeButtons = screen.getAllByRole('button', { hidden: true, name: /^remove photo$/i });
     fireEvent.click(removeButtons[0]!);
     await waitFor(() => expect(screen.getAllByLabelText(/note \(optional\)/i)).toHaveLength(1));
 
@@ -697,7 +698,7 @@ describe('debounced note persistence and WebKit corruption regression (issue #3)
       await screen.findByText('6 of 50 photos');
 
       // Delete Photo 1
-      await user.click(screen.getAllByRole('button', { name: /^remove photo$/i })[0]!);
+      await user.click(screen.getAllByRole('button', { hidden: true, name: /^remove photo$/i })[0]!);
       await screen.findByText('5 of 50 photos');
 
       // Enter note on new Photo 1
@@ -706,7 +707,7 @@ describe('debounced note persistence and WebKit corruption regression (issue #3)
       await user.type(firstNote, 'Paint TU');
 
       // Delete Photo 2
-      await user.click(screen.getAllByRole('button', { name: /^remove photo$/i })[1]!);
+      await user.click(screen.getAllByRole('button', { hidden: true, name: /^remove photo$/i })[1]!);
       await screen.findByText('4 of 50 photos');
 
       // Edit Photo 1's note again and immediately export
@@ -774,8 +775,8 @@ describe('debounced note persistence and WebKit corruption regression (issue #3)
       await user.click(screen.getByRole('button', { name: /^add note$/i }));
       const note = screen.getByLabelText(/note \(optional\)/i);
       fireEvent.change(note, { target: { value: 'Unsaved while blocked' } });
-      fireEvent.click(screen.getByRole('button', { name: /pause walk/i }));
-      await waitFor(() => expect(screen.getByRole('button', { name: /pause walk/i })).toBeEnabled());
+      fireEvent.click(screen.getByRole('button', { hidden: true, name: /pause walk/i }));
+      await waitFor(() => expect(screen.getByRole('button', { hidden: true, name: /pause walk/i })).toBeEnabled());
 
       // Type again and immediately click Export PDF: must complete with the latest note without hanging.
       fireEvent.change(note, { target: { value: 'Exported while blocked' } });
@@ -802,17 +803,18 @@ describe('viewport scroll shell, reordering, and photo markup', () => {
     const container = screen.getByTestId('walk-scroll-container');
     Object.defineProperty(container, 'scrollHeight', { configurable: true, value: 1200 });
 
-    const backToTop = screen.getByRole('button', { name: /back to top/i });
-    expect(backToTop).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /back to top/i })).toBeNull();
+    fireEvent.scroll(container);
 
     await user.click(screen.getByRole('button', { name: /jump to bottom/i }));
     expect(container.scrollTop).toBe(1200);
     fireEvent.scroll(container);
-    expect(backToTop).toBeEnabled();
+    const backToTop = screen.getByRole('button', { name: /back to top/i });
 
     await user.click(backToTop);
     expect(container.scrollTop).toBe(0);
-    expect(backToTop).toBeDisabled();
+    fireEvent.scroll(container);
+    expect(screen.getByRole('button', { name: /jump to bottom/i })).toBeEnabled();
   });
 
   it('moves a photo to the top, persists the new order, preserves blob URLs, and exports in the new order', async () => {
@@ -853,7 +855,7 @@ describe('viewport scroll shell, reordering, and photo markup', () => {
       );
 
       const urlsBeforeReorder = createUrlSpy.mock.calls.length;
-      const moveButtons = screen.getAllByRole('button', { name: /^move to top$/i });
+      const moveButtons = screen.getAllByRole('button', { hidden: true, name: /^move to top$/i });
       // Photo 1 has no Move to top button; index 0 is Photo 2, index 1 is Photo 3.
       expect(moveButtons).toHaveLength(2);
       await user.click(moveButtons[1]!);

@@ -1,3 +1,4 @@
+import { Actions } from '../components/Actions';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   MAX_PARKED_DRAFTS,
@@ -944,9 +945,9 @@ export function WalkApp({ deps }: WalkAppProps) {
   return (
     <main className="walk-page mx-auto flex h-dvh max-w-2xl flex-col overflow-hidden border-x bg-surface">
       <div className="shrink-0 border-b border-border bg-surface px-4 pt-[max(.75rem,env(safe-area-inset-top))] sm:px-6">
-        <header className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <h1 className="text-2xl font-bold tracking-tight">Punch Lens</h1>
-          <div className="ml-auto flex flex-wrap items-center gap-x-3">
+        <header className="flex items-center justify-between gap-1 pb-2">
+          <div>
+            <h1 className="text-xl font-bold tracking-tight">Punch Lens</h1>
             {effectiveSaveState !== 'save-failed' ? (
               <SaveStatusBanner
                 saveState={effectiveSaveState}
@@ -956,61 +957,66 @@ export function WalkApp({ deps }: WalkAppProps) {
                 retrying={retrySaveBusy}
               />
             ) : null}
+          </div>
+          <nav aria-label="Walk actions" className="walk-toolbar flex items-center gap-1 text-sm">
             <button
               type="button"
-              className="min-h-11 px-2 text-sm font-medium underline underline-offset-4 disabled:opacity-50"
-              disabled={walkSwitchLocked}
-              onClick={() => {
-                setWalkPrompt({ kind: 'drafts' });
-                void loadDrafts();
-              }}
+              disabled={readOnly || exportLocked || photos.length === 0 || mutationsLocked || (!!exportEdit && writeBusy)}
+              onClick={requestExport}
             >
-              Drafts
+              {exporting ? 'Generating PDF…' : exportEdit ? 'Export Edited PDF' : isRecoveryExport ? 'Recovery export PDF' : 'Export PDF'}
             </button>
-            <ThemeToggle />
-          </div>
+            <Actions>
+              <button
+                type="button"
+                disabled={exportEdit ? cancelEditLocked || mutationsLocked : !hasCurrentWork || walkSwitchLocked}
+                onClick={() => {
+                  if (exportEdit) {
+                    setRecentError(null);
+                    setRecentPrompt('cancel-edit');
+                  } else {
+                    setWalkPrompt({ kind: 'new' });
+                  }
+                }}
+              >
+                {exportEdit ? 'Cancel edit' : 'New walk'}
+              </button>
+              <button
+                type="button"
+                className="disabled:opacity-50"
+                disabled={walkSwitchLocked}
+                onClick={() => {
+                  setWalkPrompt({ kind: 'drafts' });
+                  void loadDrafts();
+                }}
+              >
+                Drafts
+              </button>
+              <button
+                type="button"
+                className="disabled:opacity-50"
+                disabled={mutationsLocked}
+                onClick={showRecentExports}
+              >
+                Recent exports
+              </button>
+              {walk && walkStatus === 'active' ? (
+                <PauseResumeControls
+                  status={walkStatus}
+                  onPause={handlePause}
+                  onResume={handleResume}
+                  disabled={readOnly || mutationsLocked}
+                  busy={pauseBusy}
+                />
+              ) : null}
+
+              <ThemeToggle />
+              <p className="border-t border-border px-3 py-2 text-xs text-muted">
+                Walks are saved only on this device. Keep exported PDFs in Files as a backup.
+              </p>
+            </Actions>
+          </nav>
         </header>
-        <nav aria-label="Walk actions" className="walk-toolbar grid grid-cols-4 gap-2 py-2 text-sm">
-          <button
-            type="button"
-            disabled={readOnly || exportLocked || photos.length === 0 || mutationsLocked || (!!exportEdit && writeBusy)}
-            onClick={requestExport}
-          >
-            {exporting ? 'Generating PDF…' : exportEdit ? 'Export Edited PDF' : isRecoveryExport ? 'Recovery export PDF' : 'Export PDF'}
-          </button>
-          <button
-            type="button"
-            disabled={exportEdit ? cancelEditLocked || mutationsLocked : !hasCurrentWork || walkSwitchLocked}
-            onClick={() => {
-              if (exportEdit) {
-                setRecentError(null);
-                setRecentPrompt('cancel-edit');
-              } else {
-                setWalkPrompt({ kind: 'new' });
-              }
-            }}
-          >
-            {exportEdit ? 'Cancel edit' : 'New walk'}
-          </button>
-          <button
-            type="button"
-            disabled={!photos.length}
-            onClick={() => {
-              const el = scrollContainerRef.current;
-              if (el) scrollWalkTo(el.scrollHeight);
-            }}
-          >
-            Jump to bottom ↓
-          </button>
-          <button
-            type="button"
-            className="min-h-11 px-2 text-sm font-medium underline underline-offset-4 disabled:opacity-50"
-            disabled={mutationsLocked}
-            onClick={showRecentExports}
-          >
-            Recent exports
-          </button>
-        </nav>
       </div>
 
       <div
@@ -1018,70 +1024,69 @@ export function WalkApp({ deps }: WalkAppProps) {
         data-testid="walk-scroll-container"
         className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-4 py-3 sm:px-6"
       >
-        {effectiveSaveState === 'save-failed' ? (
-          <SaveStatusBanner
-            saveState={effectiveSaveState}
-            error={saveError}
-            onRetry={handleRetrySave}
-            onRecoveryExport={() => runExport(true)}
-            retrying={retrySaveBusy}
+        <div className="flow-root">
+          {effectiveSaveState === 'save-failed' ? (
+            <SaveStatusBanner
+              saveState={effectiveSaveState}
+              error={saveError}
+              onRetry={handleRetrySave}
+              onRecoveryExport={() => runExport(true)}
+              retrying={retrySaveBusy}
+            />
+          ) : null}
+          {exportEdit && <p className="mb-2 text-sm font-medium">Editing a recent export</p>}
+          <ExportControls
+            exporting={exporting}
+            exportProgress={exportProgress}
+            exportError={exportError}
+            exportReady={exportFilename ? { filename: exportFilename } : null}
+            exportWarnings={exportWarnings}
+            onShare={handleShare}
+            onDownload={handleDownload}
+            onDismissExport={resetExportArtifact}
+            onRetryExport={() => isRecoveryExport ? void runExport(true) : requestExport()}
           />
-        ) : null}
-        <p className="mb-4 text-xs text-muted">
-          Saved means on this device only — export and keep PDFs in Files as your backup.
-        </p>
-        {exportEdit && <p className="mb-2 text-sm font-medium">Editing a recent export</p>}
-        <ExportControls
-          exporting={exporting}
-          exportProgress={exportProgress}
-          exportError={exportError}
-          exportReady={exportFilename ? { filename: exportFilename } : null}
-          exportWarnings={exportWarnings}
-          onShare={handleShare}
-          onDownload={handleDownload}
-          onDismissExport={resetExportArtifact}
-          onRetryExport={() => isRecoveryExport ? void runExport(true) : requestExport()}
-        />
 
-        {readOnly ? <ReadOnlyBanner /> : null}
+          {readOnly ? <ReadOnlyBanner /> : null}
 
-        <JobIdField value={jobIdInput} onChange={handleJobIdChange} disabled={readOnly || mutationsLocked} />
+          <JobIdField value={jobIdInput} onChange={handleJobIdChange} disabled={readOnly || mutationsLocked} />
 
-        <CapacityIndicator committedCount={committedCount} inFlightCount={inFlightCount} />
+          <CapacityIndicator committedCount={committedCount} inFlightCount={inFlightCount} />
 
-        {capacityMessage ? (
-          <p className="mb-3 border border-foreground px-3 py-2 text-sm" role="alert">
-            {capacityMessage}
-          </p>
-        ) : null}
+          {capacityMessage ? (
+            <p className="mb-3 border border-foreground px-3 py-2 text-sm" role="alert">
+              {capacityMessage}
+            </p>
+          ) : null}
 
-        <FailedImportList
-          failures={failedImports}
-          onRetry={retryFailedImport}
-          retryingKey={retryingImportKey}
-        />
+          <FailedImportList
+            failures={failedImports}
+            onRetry={retryFailedImport}
+            retryingKey={retryingImportKey}
+          />
 
-        {walk ? (
-          <PauseResumeControls
-            status={walkStatus}
-            onPause={handlePause}
-            onResume={handleResume}
+          {walk && walkStatus === 'paused' ? (
+            <PauseResumeControls
+              status={walkStatus}
+              onPause={handlePause}
+              onResume={handleResume}
+              disabled={readOnly || mutationsLocked}
+              busy={pauseBusy}
+            />
+          ) : null}
+
+          <PhotoQueue
+            photos={photos}
+            onNoteChange={handleNoteChange}
+            onNoteBlur={handleNoteBlur}
+            onRemove={handleRemove}
+            onMark={handleOpenMarkup}
+            onReorder={handleReorderPhotos}
             disabled={readOnly || mutationsLocked}
-            busy={pauseBusy}
+            reorderDisabled={reorderDisabled}
+            removingIds={removingIds}
           />
-        ) : null}
-
-        <PhotoQueue
-          photos={photos}
-          onNoteChange={handleNoteChange}
-          onNoteBlur={handleNoteBlur}
-          onRemove={handleRemove}
-          onMark={handleOpenMarkup}
-          onReorder={handleReorderPhotos}
-          disabled={readOnly || mutationsLocked}
-          reorderDisabled={reorderDisabled}
-          removingIds={removingIds}
-        />
+        </div>
       </div>
 
       <CaptureControls
