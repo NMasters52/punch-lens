@@ -4,7 +4,7 @@
 import type { PdfPhotoInput, PdfRenderRequest, PdfWorkerOutgoing } from '../types/walk';
 import { buildPdfFilename } from './pdf/layout';
 
-import fontUrl from '../assets/fonts/DejaVuSans.ttf?url';
+import fontDataUrl from '../assets/fonts/DejaVuSans.ttf?inline';
 import PdfWorker from '../workers/pdf.worker.ts?worker&inline';
 
 export class PdfExportError extends Error {
@@ -27,32 +27,31 @@ export type ExportSnapshot = {
 export type ExportProgress = (info: { photosDone: number; totalPhotos: number }) => void;
 
 let fontBytesCache: ArrayBuffer | null = null;
-let fontBytesPromise: Promise<ArrayBuffer> | null = null;
 
-async function loadFontBytes(): Promise<ArrayBuffer> {
-  if (fontBytesCache) return fontBytesCache;
-  if (!fontBytesPromise) {
-    fontBytesPromise = fetch(fontUrl)
-      .then((res) => {
-        if (!res.ok) {
-          throw new PdfExportError(
-            'font',
-            `PDF font not ready (fetch failed: ${res.status}) — go back online once and retry the export`,
-          );
-        }
-        return res.arrayBuffer();
-      })
-      .then((buf) => {
-        fontBytesCache = buf;
-        return buf;
-      })
-      .catch((cause) => {
-        fontBytesPromise = null;
-        if (cause instanceof PdfExportError) throw cause;
-        throw new PdfExportError('font', 'Failed to load bundled font', { cause });
-      });
+function decodeBase64DataUrl(dataUrl: string): ArrayBuffer {
+  const marker = ';base64,';
+  const index = dataUrl.indexOf(marker);
+  if (!dataUrl.startsWith('data:') || index === -1) {
+    throw new PdfExportError('font', 'Failed to decode bundled font');
   }
-  return fontBytesPromise;
+  const binary = atob(dataUrl.slice(index + marker.length));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+function loadFontBytes(): ArrayBuffer {
+  if (!fontBytesCache) {
+    try {
+      fontBytesCache = decodeBase64DataUrl(fontDataUrl);
+    } catch (cause) {
+      if (cause instanceof PdfExportError) throw cause;
+      throw new PdfExportError('font', 'Failed to load bundled font', { cause });
+    }
+  }
+  return fontBytesCache;
 }
 
 let exportInFlight: Promise<{ bytes: Uint8Array; filename: string; warnings?: string[] }> | null = null;
@@ -70,13 +69,7 @@ export async function renderWalkPdf(
   }
 
   const run = (async () => {
-    let fontBytes: ArrayBuffer;
-    try {
-      fontBytes = await loadFontBytes();
-    } catch (e) {
-      if (e instanceof PdfExportError) throw e;
-      throw new PdfExportError('font', 'Failed to load bundled font', { cause: e });
-    }
+    const fontBytes = loadFontBytes();
 
     const request: PdfRenderRequest = {
       type: 'render',
@@ -129,9 +122,5 @@ export async function renderWalkPdf(
     exportInFlight = null;
   }
 }
-
-// Load the font while online. Worker code is bundled inline, so spawning an
-// export after connectivity disappears never fetches a worker script.
-void loadFontBytes().catch(() => undefined);
 
 export { buildPdfFilename };

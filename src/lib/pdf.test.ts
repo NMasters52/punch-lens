@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { renderWalkPdf, type ExportSnapshot } from './pdf';
-import type { PdfWorkerOutgoing } from '../types/walk';
+import { loadFontBytes as loadDiskFontBytes } from './pdf/test-assets';
+import type { PdfRenderRequest, PdfWorkerOutgoing } from '../types/walk';
 
 vi.mock('../workers/pdf.worker.ts?worker&inline', () => ({
   default: function InlineWorker() { return new Worker('inline-test-worker'); },
@@ -13,6 +14,7 @@ class TestWorker {
   behavior: 'done' | 'error' | 'slow' = 'done';
   errorCode: 'render' | 'font' = 'render';
   errorMessage = 'layout blew up';
+  lastRequest: PdfRenderRequest | null = null;
 
   addEventListener(type: string, fn: (ev: MessageEvent<PdfWorkerOutgoing>) => void) {
     if (type === 'message') this.listener = fn;
@@ -22,7 +24,8 @@ class TestWorker {
     this.listener = null;
   }
 
-  postMessage() {
+  postMessage(request?: PdfRenderRequest) {
+    if (request) this.lastRequest = request;
     if (this.behavior === 'slow') return;
     if (this.behavior === 'error') {
       queueMicrotask(() =>
@@ -54,14 +57,6 @@ vi.stubGlobal(
   }),
 );
 
-vi.stubGlobal(
-  'fetch',
-  vi.fn().mockResolvedValue({
-    ok: true,
-    arrayBuffer: () => Promise.resolve(new ArrayBuffer(64)),
-  } as Response),
-);
-
 const snapshot: ExportSnapshot = {
   jobId: 'A-1',
   walkCreatedAt: Date.now(),
@@ -85,10 +80,6 @@ afterEach(() => {
     latestWorker = new TestWorker();
     return latestWorker;
   });
-  vi.mocked(fetch).mockResolvedValue({
-    ok: true,
-    arrayBuffer: () => Promise.resolve(new ArrayBuffer(64)),
-  } as Response);
 });
 
 describe('renderWalkPdf', () => {
@@ -137,5 +128,30 @@ describe('renderWalkPdf', () => {
       renderWalkPdf({ ...snapshot, photos: [] }),
     ).rejects.toMatchObject({ code: 'render' });
     expect(Worker).not.toHaveBeenCalled();
+  });
+
+  it('exports offline without fetching the bundled font and passes valid TTF bytes', async () => {
+    vi.resetModules();
+    const originalFetch = globalThis.fetch;
+    const offlineFetch = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+    vi.stubGlobal('fetch', offlineFetch);
+
+    try {
+      const { renderWalkPdf: freshRenderWalkPdf } = await import('./pdf');
+      await freshRenderWalkPdf(snapshot);
+
+      expect(offlineFetch).not.toHaveBeenCalled();
+      const expected = new Uint8Array(loadDiskFontBytes());
+      const actual = new Uint8Array(latestWorker!.lastRequest!.fontBytes);
+      expect(actual.byteLength).toBe(expected.byteLength);
+      expect(actual.slice(0, 16)).toEqual(expected.slice(0, 16));
+      expect(actual.slice(-16)).toEqual(expected.slice(-16));
+
+      // A second offline export still gets intact font bytes.
+      await freshRenderWalkPdf(snapshot);
+      expect(latestWorker!.lastRequest!.fontBytes.byteLength).toBe(expected.byteLength);
+    } finally {
+      vi.stubGlobal('fetch', originalFetch);
+    }
   });
 });
