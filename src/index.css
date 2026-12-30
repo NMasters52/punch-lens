@@ -30,6 +30,11 @@
   --danger: 185 28 28; /* border */
   --danger-foreground: 153 27 27; /* text */
   --danger-surface: 254 242 242; /* background */
+
+  /* Semantic success state (exported walk) */
+  --success: 21 128 61;
+  --success-foreground: 20 83 45;
+  --success-surface: 220 252 231;
 }
 
 .dark {
@@ -46,6 +51,10 @@
   --danger: 248 113 113;
   --danger-foreground: 252 165 165;
   --danger-surface: 69 10 10;
+
+  --success: 34 197 94;
+  --success-foreground: 134 239 172;
+  --success-surface: 5 46 22;
 }
 
 @theme inline {
@@ -60,6 +69,9 @@
   --color-danger: rgb(var(--danger));
   --color-danger-foreground: rgb(var(--danger-foreground));
   --color-danger-surface: rgb(var(--danger-surface));
+  --color-success: rgb(var(--success));
+  --color-success-foreground: rgb(var(--success-foreground));
+  --color-success-surface: rgb(var(--success-surface));
 }
 
 :root { color-scheme: light; }

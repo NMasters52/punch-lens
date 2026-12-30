@@ -958,3 +958,229 @@ describe('viewport scroll shell, reordering, and photo markup', () => {
     }
   });
 });
+
+describe('post-export Clear & start new with Undo', () => {
+  it('offers 1-tap Clear & start new after export, keeps it visible after Dismiss, and restores cleanly on Undo', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:clear-${Math.random()}`);
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const db = await import('../lib/db');
+    await db.resetDbConnectionForTests();
+    await deleteDB('punch-lens');
+
+    const store = db.createWalkStore({ lockManager: db.createMemoryLockManager() });
+    const deps = buildTestDeps(store, {
+      normalize: async (file) => ({
+        blob: new Blob([new TextEncoder().encode(file.name)], { type: 'image/jpeg' }),
+        mimeType: 'image/jpeg',
+        width: 100,
+        height: 100,
+      }),
+      renderPdf: async () => ({ bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]), filename: 'lot-5.pdf' }),
+    });
+
+    const { user } = renderApp(deps);
+    try {
+      await waitForReady();
+      await user.type(screen.getByLabelText(/job \/ lot id/i), 'SBT-lot-5');
+      await user.upload(libraryInput(), [jpegFile('cabinet.jpg')]);
+      await screen.findByText('1 of 50 photos');
+      await user.click(screen.getByRole('button', { name: /^add note$/i }));
+      await user.type(screen.getByLabelText(/note \(optional\)/i), 'Adjust hinge');
+
+      await user.click(screen.getByRole('button', { name: /^export pdf$/i }));
+      const readyStatus = await screen.findByText(/PDF ready/i);
+      expect(readyStatus.closest('[role="status"]')).toHaveTextContent('lot-5.pdf');
+      expect(within(screen.getByRole('banner')).getByRole('status')).toHaveTextContent(/exported/i);
+      expect(screen.getByRole('button', { name: /^clear & start new$/i })).toBeEnabled();
+
+      // Dismissing the PDF ready card keeps the green Walk exported strip with Clear & start new.
+      await user.click(screen.getByRole('button', { name: /^dismiss$/i }));
+      expect(screen.queryByText(/PDF ready/i)).not.toBeInTheDocument();
+      expect(screen.getByText(/walk exported/i)).toBeInTheDocument();
+
+      // 1-tap Clear & start new skips the destructive modal and shows an Undo bar.
+      await user.click(screen.getByRole('button', { name: /^clear & start new$/i }));
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      await screen.findByText('No photos yet');
+      expect(screen.getByLabelText(/job \/ lot id/i)).toHaveValue('');
+      expect(screen.getByText(/cleared sbt-lot-5/i)).toBeInTheDocument();
+      expect(await store.countPhotos()).toBe(0);
+
+      // Undo restores the walk, photo, note, and exported state back into IndexedDB.
+      await user.click(screen.getByRole('button', { name: /^undo$/i }));
+      await screen.findByText('1 of 50 photos');
+      expect(screen.getByLabelText(/job \/ lot id/i)).toHaveValue('SBT-lot-5');
+      expect(screen.getByLabelText(/note \(optional\)/i)).toHaveValue('Adjust hinge');
+      expect(within(screen.getByRole('banner')).getByRole('status')).toHaveTextContent(/exported/i);
+      expect(await store.countPhotos()).toBe(1);
+
+      // Editing after export removes the clean exported state so unexported edits stay protected.
+      await user.type(screen.getByLabelText(/job \/ lot id/i), '-rev2');
+      expect(screen.queryByText(/walk exported/i)).not.toBeInTheDocument();
+      await user.click(screen.getByRole('button', { hidden: true, name: /^new walk$/i }));
+      expect(await screen.findByRole('dialog', { name: /start a new walk\?/i })).toBeInTheDocument();
+    } finally {
+      cleanup();
+      await db.resetDbConnectionForTests();
+    }
+  });
+
+  it('deterministically rejects reload exported-clean match after a backwards clock step and note edit (F-1)', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:skew-${Math.random()}`);
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const db = await import('../lib/db');
+    await db.resetDbConnectionForTests();
+    await deleteDB('punch-lens');
+
+    let now = 10_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const makeDeps = () =>
+      buildTestDeps(db.createWalkStore({ lockManager: db.createMemoryLockManager() }), {
+        normalize: async (file) => ({
+          blob: new Blob([new TextEncoder().encode(file.name)], { type: 'image/jpeg' }),
+          mimeType: 'image/jpeg',
+          width: 100,
+          height: 100,
+        }),
+        renderPdf: async () => ({ bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]), filename: 'skew.pdf' }),
+      });
+
+    try {
+      const first = renderApp(makeDeps());
+      await waitForReady();
+      await first.user.type(screen.getByLabelText(/job \/ lot id/i), 'Lot 9');
+      await first.user.upload(libraryInput(), [jpegFile('door.jpg')]);
+      await screen.findByText('1 of 50 photos');
+      await first.user.click(screen.getByRole('button', { name: /^export pdf$/i }));
+      await screen.findByText(/PDF ready/i);
+      cleanup();
+
+      // Clean reload with no edits still hydrates as exported.
+      const cleanReload = renderApp(makeDeps());
+      await waitForReady();
+      expect(await screen.findByText(/walk exported/i)).toBeInTheDocument();
+
+      // Step the clock backwards, edit a note, flush, and reload.
+      now = 5_000;
+      await cleanReload.user.click(screen.getByRole('button', { name: /^add note$/i }));
+      const noteInput = screen.getByLabelText(/note \(optional\)/i);
+      await cleanReload.user.type(noteInput, 'Unexported edit');
+      fireEvent.blur(noteInput);
+      await waitFor(() =>
+        expect(within(screen.getByRole('banner')).getByRole('status')).toHaveTextContent(/saved/i),
+      );
+      cleanup();
+
+      renderApp(makeDeps());
+      await waitForReady();
+      expect(screen.queryByText(/walk exported/i)).not.toBeInTheDocument();
+      expect(within(screen.getByRole('banner')).getByRole('status')).not.toHaveTextContent(/exported/i);
+    } finally {
+      nowSpy.mockRestore();
+      cleanup();
+      await db.resetDbConnectionForTests();
+    }
+  });
+
+  it('preserves paused status and shared/downloaded button state across Undo, and does not leak failed quick-clear error into Drafts (F-2, F-3, F-7)', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:f2f3');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const canShareSpy = vi.fn(() => true);
+    const shareSpy = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'canShare', { configurable: true, value: canShareSpy });
+    Object.defineProperty(navigator, 'share', { configurable: true, value: shareSpy });
+    const store = createFakeWalkStore();
+    const deps = buildTestDeps(store, {
+      renderPdf: async () => ({ bytes: new Uint8Array([1, 2, 3]), filename: 'lot-7.pdf' }),
+    });
+    const { user } = renderApp(deps);
+    await waitForReady();
+
+    await user.upload(libraryInput(), [jpegFile('a.jpg')]);
+    await screen.findByText('1 of 50 photos');
+    await user.click(screen.getByRole('button', { name: /^export pdf$/i }));
+    await screen.findByText(/PDF ready/i);
+
+    // Clicking Download marks Download started without flipping Save / Share to Shared (F-7).
+    const anchorClickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    await user.click(screen.getByRole('button', { name: /^download$/i }));
+    expect(screen.getByRole('button', { name: /^download started$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^save \/ share$/i })).toBeInTheDocument();
+    anchorClickSpy.mockRestore();
+
+    // Resolving Web Share marks Save / Share as Shared.
+    await user.click(screen.getByRole('button', { name: /^save \/ share$/i }));
+    expect(await screen.findByRole('button', { name: /✓ shared/i })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { hidden: true, name: /pause walk/i }));
+    expect(await screen.findByText(/walk paused/i)).toBeInTheDocument();
+
+    // Failed Clear & start new shows banner error without leaking stale error into Drafts dialog.
+    const switchSpy = vi.spyOn(store, 'switchWalk').mockRejectedValueOnce(new Error('transient'));
+    await user.click(screen.getByRole('button', { name: /^clear & start new$/i }));
+    expect(await screen.findByText(/could not clear this walk/i)).toBeInTheDocument();
+    switchSpy.mockRestore();
+
+    await user.click(screen.getByRole('button', { hidden: true, name: /^drafts$/i }));
+    const draftsDialog = await screen.findByRole('dialog', { name: /saved drafts/i });
+    expect(within(draftsDialog).queryByText(/could not switch walks/i)).not.toBeInTheDocument();
+    await user.click(within(draftsDialog).getByRole('button', { name: /^close$/i }));
+
+    // Successful Clear & start new followed by Undo preserves paused status and both button states.
+    await user.click(screen.getByRole('button', { name: /^clear & start new$/i }));
+    await screen.findByText('No photos yet');
+    await user.click(screen.getByRole('button', { name: /^undo$/i }));
+    expect(await screen.findByText(/walk paused/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /✓ shared/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^download started$/i })).toBeInTheDocument();
+  });
+
+  it('requires confirmation instead of 1-tap clear while failed imports remain (F-5)', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:f5');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const store = createFakeWalkStore();
+    const deps = buildTestDeps(store, {
+      normalize: async (file) => {
+        if (file.name === 'bad.jpg') throw new DecodeError('corrupt file');
+        return { blob: file, mimeType: 'image/jpeg', width: 100, height: 100 };
+      },
+      renderPdf: async () => ({ bytes: new Uint8Array([1]), filename: 'partial.pdf' }),
+    });
+    const { user } = renderApp(deps);
+    await waitForReady();
+
+    await user.upload(libraryInput(), [jpegFile('good.jpg'), jpegFile('bad.jpg')]);
+    await screen.findByText('1 of 50 photos');
+    expect(screen.getByText(/bad\.jpg/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^export pdf$/i }));
+    await screen.findByText(/PDF ready/i);
+
+    await user.click(screen.getByRole('button', { name: /^clear & start new$/i }));
+    const dialog = await screen.findByRole('dialog', { name: /start a new walk\?/i });
+    await user.click(within(dialog).getByRole('button', { name: /keep editing/i }));
+    expect(screen.getByText(/bad\.jpg/)).toBeInTheDocument();
+  });
+
+  it('does not show persistent green exported state after dismissing when Recent exports save fails (F-6)', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:f6');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const store = createFakeWalkStore();
+    vi.spyOn(store, 'saveRecentExport').mockRejectedValueOnce(new Error('quota'));
+    const deps = buildTestDeps(store, {
+      renderPdf: async () => ({ bytes: new Uint8Array([1]), filename: 'unsaved.pdf' }),
+    });
+    const { user } = renderApp(deps);
+    await waitForReady();
+
+    await user.upload(libraryInput(), [jpegFile('a.jpg')]);
+    await screen.findByText('1 of 50 photos');
+    await user.click(screen.getByRole('button', { name: /^export pdf$/i }));
+    await screen.findByText(/could not save this pdf to recent exports/i);
+    expect(within(screen.getByRole('banner')).getByRole('status')).not.toHaveTextContent(/exported/i);
+
+    await user.click(screen.getByRole('button', { name: /^dismiss$/i }));
+    expect(screen.queryByText(/walk exported/i)).not.toBeInTheDocument();
+    expect(within(screen.getByRole('banner')).getByRole('status')).not.toHaveTextContent(/exported/i);
+  });
+});

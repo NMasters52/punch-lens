@@ -3,6 +3,7 @@ import type { StorageError } from '../lib/db';
 
 type SaveStatusBannerProps = {
   saveState: SaveState;
+  exported?: boolean;
   error?: StorageError;
   onRetry: () => void;
   onRecoveryExport: () => void;
@@ -11,11 +12,25 @@ type SaveStatusBannerProps = {
 
 export function SaveStatusBanner({
   saveState,
+  exported,
   error,
   onRetry,
   onRecoveryExport,
   retrying,
 }: SaveStatusBannerProps) {
+  if (saveState === 'saved' && exported) {
+    return (
+      <p
+        className="inline-flex items-center gap-1.5 text-xs font-medium text-success-foreground"
+        role="status"
+        aria-live="polite"
+      >
+        <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-success" />
+        Exported · Saved on this device
+      </p>
+    );
+  }
+
   if (saveState === 'saved') {
     return (
       <p className="text-xs text-muted" role="status" aria-live="polite">

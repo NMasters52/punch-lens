@@ -48,6 +48,51 @@ type PendingNoteEdit = {
   timer: ReturnType<typeof setTimeout>;
 };
 
+type PostExportState = {
+  savedToRecent: boolean;
+  shared: boolean;
+  downloaded: boolean;
+};
+
+type ClearedWalkSnapshot = {
+  walk: Walk;
+  photos: WalkPhoto[];
+  failedImports: FailedImport[];
+  exportBytes: Uint8Array | null;
+  exportFilename: string | null;
+  exportWarnings: string[];
+  postExport: PostExportState;
+};
+
+function marksEqual(a?: PhotoMark[], b?: PhotoMark[]): boolean {
+  const listA = a ?? [];
+  const listB = b ?? [];
+  if (listA.length !== listB.length) return false;
+  return listA.every((mA, i) => {
+    const mB = listB[i]!;
+    if (mA.id !== mB.id || mA.kind !== mB.kind || mA.color !== mB.color) return false;
+    if (mA.kind === 'line' || mA.kind === 'arrow') {
+      return mB.kind === mA.kind && mA.x1 === mB.x1 && mA.y1 === mB.y1 && mA.x2 === mB.x2 && mA.y2 === mB.y2;
+    }
+    if (mA.kind === 'circle') {
+      return mB.kind === 'circle' && mA.cx === mB.cx && mA.cy === mB.cy && mA.rx === mB.rx && mA.ry === mB.ry;
+    }
+    return mB.kind === 'text' && mA.x === mB.x && mA.y === mB.y && mA.text === mB.text;
+  });
+}
+
+function walkMatchesRecentExport(walk: Walk, photos: WalkPhoto[], entry: RecentExport): boolean {
+  if (entry.walk.id !== walk.id || entry.walk.jobId !== walk.jobId || entry.photos.length !== photos.length) {
+    return false;
+  }
+  const currentSorted = [...photos].sort((a, b) => a.order - b.order);
+  const exportedSorted = [...entry.photos].sort((a, b) => a.order - b.order);
+  return currentSorted.every((cur, i) => {
+    const exp = exportedSorted[i]!;
+    return cur.id === exp.id && cur.order === exp.order && cur.note === exp.note && marksEqual(cur.marks, exp.marks);
+  });
+}
+
 function fileKey(file: File): string {
   return `${file.name}:${file.size}:${file.lastModified}`;
 }
@@ -120,7 +165,16 @@ export function WalkApp({ deps }: WalkAppProps) {
   const [exportBytes, setExportBytes] = useState<Uint8Array | null>(null);
   const [exportFilename, setExportFilename] = useState<string | null>(null);
   const [isRecoveryExport, setIsRecoveryExport] = useState(false);
+  const [postExport, setPostExport] = useState<PostExportState | null>(null);
+  const [clearedUndo, setClearedUndo] = useState<ClearedWalkSnapshot | null>(null);
+  const [undoError, setUndoError] = useState<string | null>(null);
   const exportObjectUrlRef = useRef<string | null>(null);
+
+  const markWalkEdited = useCallback(() => {
+    setPostExport(null);
+    setClearedUndo(null);
+    setUndoError(null);
+  }, []);
 
   useEffect(() => {
     const nextStore = deps.createStore();
@@ -151,6 +205,18 @@ export function WalkApp({ deps }: WalkAppProps) {
           setWalk(hydration.walk);
           setPhotos(hydration.photos);
           setJobIdInput(hydration.walk.jobId);
+          if (!edit) {
+            const recent = await nextStore
+              .getRecentExport(hydration.walk.id)
+              .catch(() => undefined);
+            if (cancelled) return;
+            const matchedExport = Boolean(
+              recent && walkMatchesRecentExport(hydration.walk, hydration.photos, recent),
+            );
+            setPostExport(
+              matchedExport ? { savedToRecent: true, shared: false, downloaded: false } : null,
+            );
+          }
         }
         unsub = nextStore.subscribeSaveState((state, err) => {
           if (!cancelled) {
@@ -267,6 +333,7 @@ export function WalkApp({ deps }: WalkAppProps) {
   );
 
   const handleJobIdChange = (value: string) => {
+    markWalkEdited();
     setJobIdInput(value);
     persistJobId(value);
   };
@@ -311,6 +378,7 @@ export function WalkApp({ deps }: WalkAppProps) {
         return Promise.resolve();
       }
       setCapacityMessage(null);
+      markWalkEdited();
 
       setInFlightCount((n) => n + selectionCount);
       importChainRef.current = importChainRef.current.then(async () => {
@@ -345,7 +413,7 @@ export function WalkApp({ deps }: WalkAppProps) {
       });
       return importChainRef.current;
     },
-    [readOnly, committedCount, inFlightCount, ensureWalk, importOne],
+    [readOnly, committedCount, inFlightCount, ensureWalk, importOne, markWalkEdited],
   );
 
   const handleFileSelection = (fileList: FileList | null) => {
@@ -452,6 +520,7 @@ export function WalkApp({ deps }: WalkAppProps) {
 
   const handleNoteChange = (photoId: string, note: string) => {
     if (readOnly || mutationsLocked || !storeRef.current) return;
+    markWalkEdited();
     const version = (noteVersionRef.current.get(photoId) ?? 0) + 1;
     noteVersionRef.current.set(photoId, version);
     const existing = pendingNotesRef.current.get(photoId);
@@ -471,6 +540,7 @@ export function WalkApp({ deps }: WalkAppProps) {
 
   const handleRemove = async (photoId: string) => {
     if (readOnly || !storeRef.current) return;
+    markWalkEdited();
     cancelPendingNote(photoId);
     setRemovingIds((prev) => {
       const next = new Set(prev);
@@ -514,6 +584,7 @@ export function WalkApp({ deps }: WalkAppProps) {
     ) {
       return;
     }
+    markWalkEdited();
     setPhotos((prev) => {
       const byId = new Map(prev.map((p) => [p.id, p]));
       const next: WalkPhoto[] = [];
@@ -543,6 +614,7 @@ export function WalkApp({ deps }: WalkAppProps) {
   const handleSaveMarks = (photoId: string, nextMarks: PhotoMark[]) => {
     setMarkingPhotoId(null);
     if (readOnly || !storeRef.current) return;
+    markWalkEdited();
     const previousMarks = photos.find((p) => p.id === photoId)?.marks;
     const normalizedMarks = nextMarks.length > 0 ? nextMarks.map((m) => ({ ...m })) : undefined;
     setPhotos((prev) =>
@@ -658,6 +730,7 @@ export function WalkApp({ deps }: WalkAppProps) {
     importPhotoIdsRef.current.clear();
     setFailedImports(failures);
     setCapacityMessage(null);
+    markWalkEdited();
   };
 
   const restoreWalk = (next: HydrationResult, edit: ExportEdit) => {
@@ -782,6 +855,7 @@ export function WalkApp({ deps }: WalkAppProps) {
         filename: result.filename,
         pdf: new Blob([new Uint8Array(result.bytes)], { type: 'application/pdf' }),
       };
+      let savedToRecent = false;
       if (exportEdit && !recovery) {
         try {
           const next = await storeRef.current!.finishExportEdit(artifact);
@@ -799,6 +873,7 @@ export function WalkApp({ deps }: WalkAppProps) {
             walk: { ...walk, jobId: jobIdInput },
             photos: snapshotPhotos,
           });
+          savedToRecent = true;
         } catch {
           warnings.push('Could not save this PDF to Recent exports. Download it to keep a copy.');
         }
@@ -806,6 +881,11 @@ export function WalkApp({ deps }: WalkAppProps) {
       setExportBytes(result.bytes);
       setExportFilename(result.filename);
       setExportWarnings(warnings);
+      if (!exportEdit && !recovery) {
+        setPostExport({ savedToRecent, shared: false, downloaded: false });
+        setClearedUndo(null);
+        setUndoError(null);
+      }
     } catch (err) {
       if (err instanceof PdfExportError && err.code === 'worker') return;
       setExportError(err instanceof Error ? err.message : 'Export failed');
@@ -834,6 +914,7 @@ export function WalkApp({ deps }: WalkAppProps) {
     try {
       if (navigator.canShare?.({ files: [file] })) {
         await navigator.share({ files: [file] });
+        setPostExport((prev) => (prev ? { ...prev, shared: true } : prev));
       } else {
         throw new Error('share unavailable');
       }
@@ -856,6 +937,7 @@ export function WalkApp({ deps }: WalkAppProps) {
     a.href = url;
     a.download = exportFilename;
     a.click();
+    setPostExport((prev) => (prev ? { ...prev, downloaded: true } : prev));
   };
 
   const dismissWalkPrompt = () => {
@@ -886,11 +968,12 @@ export function WalkApp({ deps }: WalkAppProps) {
     }
   };
 
-  const switchWalk = async (options: SwitchWalkOptions) => {
+  const switchWalk = async (options: SwitchWalkOptions): Promise<boolean> => {
     const store = storeRef.current;
-    if (!store || switchingWalk) return;
+    if (!store || switchingWalk) return false;
     setSwitchingWalk(true);
     setWalkSwitchError(null);
+    setUndoError(null);
     try {
       if (options.current === 'discard') {
         clearAllPendingNotes();
@@ -902,8 +985,58 @@ export function WalkApp({ deps }: WalkAppProps) {
       resetExportArtifact();
       dismissWalkPrompt();
       scrollWalkTo(0);
+      return true;
     } catch {
       setWalkSwitchError('Could not switch walks. Try again or keep editing.');
+      return false;
+    } finally {
+      setSwitchingWalk(false);
+    }
+  };
+
+  const exportedToRecent = Boolean(postExport?.savedToRecent && !exportEdit);
+  const canInstantClear = exportedToRecent && failedImports.length === 0;
+
+  const handleQuickClear = async () => {
+    if (!walk || walkSwitchLocked || !postExport) return;
+    if (!canInstantClear) {
+      setWalkPrompt({ kind: 'new' });
+      return;
+    }
+    const snapshot: ClearedWalkSnapshot = {
+      walk: { ...walk, jobId: jobIdInput },
+      photos: photos.map((p) => ({ ...p })),
+      failedImports: [...failedImports],
+      exportBytes,
+      exportFilename,
+      exportWarnings: [...exportWarnings],
+      postExport: { ...postExport },
+    };
+    const cleared = await switchWalk({ current: 'discard' });
+    if (cleared) {
+      setClearedUndo(snapshot);
+    } else {
+      setWalkSwitchError(null);
+      setUndoError('Could not clear this walk. Try again.');
+    }
+  };
+
+  const handleUndoClear = async () => {
+    const store = storeRef.current;
+    if (!store || !clearedUndo || switchingWalk || writeBusy || mutationsLocked) return;
+    const snapshot = clearedUndo;
+    setSwitchingWalk(true);
+    setUndoError(null);
+    try {
+      const restored = await store.restoreWalk(snapshot.walk, snapshot.photos);
+      showWalk(restored, '', snapshot.failedImports);
+      setPostExport(snapshot.postExport);
+      setExportBytes(snapshot.exportBytes);
+      setExportFilename(snapshot.exportFilename);
+      setExportWarnings(snapshot.exportWarnings);
+      scrollWalkTo(0);
+    } catch {
+      setUndoError('Could not restore the cleared walk. Your PDF is still in Recent exports.');
     } finally {
       setSwitchingWalk(false);
     }
@@ -951,6 +1084,7 @@ export function WalkApp({ deps }: WalkAppProps) {
             {effectiveSaveState !== 'save-failed' ? (
               <SaveStatusBanner
                 saveState={effectiveSaveState}
+                exported={exportedToRecent}
                 error={saveError}
                 onRetry={handleRetrySave}
                 onRecoveryExport={() => runExport(true)}
@@ -974,12 +1108,14 @@ export function WalkApp({ deps }: WalkAppProps) {
                   if (exportEdit) {
                     setRecentError(null);
                     setRecentPrompt('cancel-edit');
+                  } else if (canInstantClear) {
+                    void handleQuickClear();
                   } else {
                     setWalkPrompt({ kind: 'new' });
                   }
                 }}
               >
-                {exportEdit ? 'Cancel edit' : 'New walk'}
+                {exportEdit ? 'Cancel edit' : canInstantClear ? 'Clear & start new' : 'New walk'}
               </button>
               <button
                 type="button"
@@ -1035,16 +1171,60 @@ export function WalkApp({ deps }: WalkAppProps) {
             />
           ) : null}
           {exportEdit && <p className="mb-2 text-sm font-medium">Editing a recent export</p>}
+          {clearedUndo ? (
+            <div
+              role="status"
+              className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-foreground bg-card px-3 py-2.5"
+            >
+              <div className="min-w-0">
+                <p className="wrap-anywhere text-sm font-semibold">
+                  Cleared {clearedUndo.walk.jobId.trim() || 'walk'}
+                </p>
+                <p className="text-xs text-muted">Still saved in Recent exports.</p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={switchingWalk || writeBusy || mutationsLocked}
+                  onClick={() => void handleUndoClear()}
+                  className="min-h-11 rounded-md border border-foreground px-3 py-2 text-sm font-medium focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-foreground disabled:opacity-50"
+                >
+                  Undo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClearedUndo(null);
+                    setUndoError(null);
+                  }}
+                  className="min-h-11 px-1 text-sm text-muted underline focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-foreground"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          ) : null}
+          {undoError ? (
+            <p className="mb-3 text-sm text-danger-foreground" role="alert">
+              {undoError}
+            </p>
+          ) : null}
           <ExportControls
             exporting={exporting}
             exportProgress={exportProgress}
             exportError={exportError}
             exportReady={exportFilename ? { filename: exportFilename } : null}
             exportWarnings={exportWarnings}
+            exportShared={postExport?.shared}
+            exportDownloaded={postExport?.downloaded}
+            savedToRecent={isRecoveryExport ? false : postExport ? exportedToRecent : undefined}
+            canQuickClear={Boolean(walk && postExport && !isRecoveryExport && !exportEdit && !walkSwitchLocked)}
+            clearing={switchingWalk}
             onShare={handleShare}
             onDownload={handleDownload}
             onDismissExport={resetExportArtifact}
             onRetryExport={() => isRecoveryExport ? void runExport(true) : requestExport()}
+            onQuickClear={() => void handleQuickClear()}
           />
 
           {readOnly ? <ReadOnlyBanner /> : null}
