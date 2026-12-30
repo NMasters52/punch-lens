@@ -166,3 +166,7 @@ body {
 }
 .photo-action:enabled:hover { background: rgb(var(--foreground) / .1); }
 .photo-action:disabled { opacity: .5; }
+.photo-action[aria-pressed="true"]:enabled {
+  background: rgb(var(--primary));
+  color: rgb(var(--primary-foreground));
+}

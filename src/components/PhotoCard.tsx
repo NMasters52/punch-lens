@@ -162,8 +162,11 @@ export function PhotoCard({
               onClick={onToggleMove}
               disabled={dragDisabled}
               aria-pressed={Boolean(dragHandleProps)}
-              className="min-h-11 rounded-lg text-sm font-medium hover:bg-foreground/5 aria-pressed:bg-primary aria-pressed:text-primary-foreground disabled:opacity-50"
+              className="photo-action"
             >
+              <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d={dragHandleProps ? 'M5 12l4 4L19 6' : 'M12 3v18M7 8l5-5 5 5M7 16l5 5 5-5'} />
+              </svg>
               {dragHandleProps ? 'Done' : 'Move'}
             </button>
           )}
