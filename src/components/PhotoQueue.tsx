@@ -46,7 +46,8 @@ type SortablePhotoCardProps = {
   onMoveToTop?: (photoId: string) => void;
   canMoveToTop: boolean;
   sortableDisabled: boolean;
-  showDragHandle: boolean;
+  moving: boolean;
+  onToggleMove?: () => void;
   disabled?: boolean;
   removing?: boolean;
 };
@@ -61,7 +62,8 @@ function SortablePhotoCard({
   onMoveToTop,
   canMoveToTop,
   sortableDisabled,
-  showDragHandle,
+  moving,
+  onToggleMove,
   disabled,
   removing,
 }: SortablePhotoCardProps) {
@@ -73,7 +75,7 @@ function SortablePhotoCard({
     transform,
     transition,
     isDragging,
-  } = useSortable({ id: photo.id, disabled: sortableDisabled });
+  } = useSortable({ id: photo.id, disabled: { draggable: sortableDisabled || !moving, droppable: sortableDisabled } });
 
   const style = {
     transform: CSS.Transform.toString(transform),
@@ -90,8 +92,9 @@ function SortablePhotoCard({
       onMark={onMark}
       onMoveToTop={onMoveToTop}
       canMoveToTop={canMoveToTop}
+      onToggleMove={onToggleMove}
       dragHandleProps={
-        showDragHandle
+        moving
           ? {
               ref: setActivatorNodeRef,
               ...attributes,
@@ -151,6 +154,13 @@ export function PhotoQueue({
 }: PhotoQueueProps) {
   const [activeId, setActiveId] = useState<string | null>(null);
 
+  const [movingId, setMovingId] = useState<string | null>(null);
+  useEffect(() => {
+    if (disabled || reorderDisabled || photos.length < 2 || !photos.some(p => p.id === movingId)) {
+      setMovingId(null);
+    }
+  }, [disabled, reorderDisabled, photos, movingId]);
+
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
@@ -178,7 +188,8 @@ export function PhotoQueue({
 
   const handleDragEnd = (event: DragEndEvent) => {
     setActiveId(null);
-    if (!onReorder || effectiveReorderDisabled) return;
+    setMovingId(null);
+    if (!onReorder || effectiveReorderDisabled || event.active.id !== movingId) return;
     const { active, over } = event;
     if (!over || active.id === over.id) return;
     const oldIndex = sorted.findIndex((p) => p.id === active.id);
@@ -190,6 +201,8 @@ export function PhotoQueue({
 
   const handleMoveToTop = (photoId: string) => {
     if (!onReorder || effectiveReorderDisabled) return;
+    if (photoId !== movingId) return;
+    setMovingId(null);
     const currentIndex = sorted.findIndex((p) => p.id === photoId);
     if (currentIndex <= 0) return;
     const nextOrder = arrayMove(sorted, currentIndex, 0).map((p) => p.id);
@@ -206,7 +219,7 @@ export function PhotoQueue({
       modifiers={[restrictToVerticalAxis]}
       onDragStart={handleDragStart}
       onDragEnd={handleDragEnd}
-      onDragCancel={() => setActiveId(null)}
+      onDragCancel={() => { setActiveId(null); setMovingId(null); }}
     >
       <SortableContext items={sorted.map((p) => p.id)} strategy={verticalListSortingStrategy}>
         <ul className="mb-4 flex flex-col gap-3" aria-label="Photo queue">
@@ -222,7 +235,8 @@ export function PhotoQueue({
               onMoveToTop={onReorder ? handleMoveToTop : undefined}
               canMoveToTop={index > 0 && !effectiveReorderDisabled}
               sortableDisabled={effectiveReorderDisabled}
-              showDragHandle={canReorder}
+              moving={movingId === photo.id && !effectiveReorderDisabled}
+              onToggleMove={canReorder ? () => setMovingId(movingId === photo.id ? null : photo.id) : undefined}
               disabled={disabled}
               removing={isRemoving(photo.id)}
             />

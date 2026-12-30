@@ -150,5 +150,19 @@ body {
 .actions button:enabled:hover { background: rgb(var(--foreground) / .08); }
 .actions > div { margin: 0; }
 .capture-bar label, .walk-toolbar > button { border-radius: .625rem; }
-.actions button + .text-danger-foreground { border-top: 1px solid rgb(var(--border)); }
 .actions button:disabled { opacity: .5; }
+
+.photo-action {
+  display: flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: .375rem;
+  border: 1px solid rgb(var(--foreground) / .18);
+  background: rgb(var(--foreground) / .04);
+  border-radius: .625rem;
+  font-size: .875rem;
+  font-weight: 500;
+}
+.photo-action:enabled:hover { background: rgb(var(--foreground) / .1); }
+.photo-action:disabled { opacity: .5; }

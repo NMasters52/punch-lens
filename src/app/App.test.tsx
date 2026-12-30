@@ -855,10 +855,15 @@ describe('viewport scroll shell, reordering, and photo markup', () => {
       );
 
       const urlsBeforeReorder = createUrlSpy.mock.calls.length;
-      const moveButtons = screen.getAllByRole('button', { hidden: true, name: /^move to top$/i });
-      // Photo 1 has no Move to top button; index 0 is Photo 2, index 1 is Photo 3.
-      expect(moveButtons).toHaveLength(2);
-      await user.click(moveButtons[1]!);
+      expect(screen.queryByRole('button', { name: /drag to reorder/i })).toBeNull();
+      expect(screen.queryByRole('button', { name: /move to top/i })).toBeNull();
+      await user.click(screen.getAllByRole('button', { name: 'Move' })[2]!);
+      expect(screen.getByRole('button', { name: /drag to reorder/i })).toHaveAccessibleName('Drag to reorder Photo 3');
+      await user.click(screen.getByRole('button', { name: 'Done' }));
+      expect(screen.queryByRole('button', { name: /drag to reorder/i })).toBeNull();
+      await user.click(screen.getAllByRole('button', { name: 'Move' })[2]!);
+      await user.click(screen.getByRole('button', { name: 'Move to top' }));
+      expect(screen.queryByRole('button', { name: /drag to reorder/i })).toBeNull();
 
       // No blob URLs recreated during reorder.
       expect(createUrlSpy.mock.calls.length).toBe(urlsBeforeReorder);
@@ -911,7 +916,7 @@ describe('viewport scroll shell, reordering, and photo markup', () => {
       await user.upload(libraryInput(), [jpegFile('cabinet.jpg')]);
       await screen.findByText('1 of 50 photos');
 
-      await user.click(screen.getByRole('button', { name: /^mark$/i }));
+      await user.click(screen.getByRole('button', { name: /^edit photo$/i }));
       const canvas = await screen.findByTestId('markup-canvas');
       vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({
         x: 0,
@@ -931,7 +936,7 @@ describe('viewport scroll shell, reordering, and photo markup', () => {
       await user.click(screen.getByRole('button', { name: /^place$/i }));
       await user.click(screen.getByRole('button', { name: /^done$/i }));
 
-      expect(await screen.findByRole('button', { name: /^mark \(1\)$/i })).toBeInTheDocument();
+      expect(await screen.findByRole('button', { name: /^edit photo \(1\)$/i })).toBeInTheDocument();
       await waitFor(() =>
         expect(within(screen.getByRole('banner')).getByRole('status')).toHaveTextContent(/saved/i),
       );

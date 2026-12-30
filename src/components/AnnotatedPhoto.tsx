@@ -239,6 +239,7 @@ export function MarkSvgLayer({ width, height, marks, selectedMarkId }: MarkSvgLa
 }
 
 type AnnotatedPhotoThumbnailProps = {
+  large?: boolean;
   src: string | null;
   alt: string;
   width: number;
@@ -246,9 +247,10 @@ type AnnotatedPhotoThumbnailProps = {
   marks?: readonly PhotoMark[];
 };
 
-/** Renders a square 80x80 thumbnail frame with pixel-exact SVG mark alignment
+/** Renders a square thumbnail frame with pixel-exact SVG mark alignment
  *  for portrait, landscape, and square photos. */
 export function AnnotatedPhotoThumbnail({
+  large,
   src,
   alt,
   width,
@@ -260,13 +262,13 @@ export function AnnotatedPhotoThumbnail({
   const fitClass = safeW >= safeH ? 'w-full' : 'h-full';
 
   return (
-    <div className="flex h-20 w-20 shrink-0 items-center justify-center border border-border bg-surface">
+    <div className={`flex shrink-0 items-center justify-center overflow-hidden rounded-lg bg-foreground/5 ${large ? 'aspect-square w-full' : 'h-20 w-20'}`}>
       {src ? (
         <div
           className={`relative ${fitClass} max-h-full max-w-full`}
           style={{ aspectRatio: `${safeW} / ${safeH}` }}
         >
-          <img src={src} alt={alt} className="block h-full w-full" />
+          <img draggable={false} src={src} alt={alt} className="block h-full w-full" />
           {marks && marks.length > 0 ? (
             <MarkSvgLayer width={safeW} height={safeH} marks={marks} />
           ) : null}

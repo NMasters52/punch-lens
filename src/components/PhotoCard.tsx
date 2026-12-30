@@ -17,6 +17,7 @@ export type PhotoCardProps = {
   onMark?: (photoId: string) => void;
   onMoveToTop?: (photoId: string) => void;
   canMoveToTop?: boolean;
+  onToggleMove?: () => void;
   dragHandleProps?: DragHandleProps;
   dragDisabled?: boolean;
   isDragging?: boolean;
@@ -35,6 +36,7 @@ export function PhotoCard({
   onMark,
   onMoveToTop,
   canMoveToTop,
+  onToggleMove,
   dragHandleProps,
   dragDisabled,
   isDragging,
@@ -75,8 +77,17 @@ export function PhotoCard({
     addNoteButtonRef.current?.focus();
   };
 
-  const { ref: handleRef, className: handleClassName, ...handleRest } = dragHandleProps ?? {};
   const markCount = photo.marks?.length ?? 0;
+  const preview = (
+    <AnnotatedPhotoThumbnail
+      large
+      src={thumbUrl}
+      alt={`Photo ${displayNumber}`}
+      width={photo.width}
+      height={photo.height}
+      marks={photo.marks}
+    />
+  );
 
   return (
     <li
@@ -85,92 +96,77 @@ export function PhotoCard({
       data-photo-id={photo.id}
       className={`rounded-lg border border-border bg-card p-3 ${isDragging ? 'opacity-40' : ''}`}
     >
-      <div className="flex items-start gap-2.5">
+      <div className="grid grid-cols-[minmax(0,1fr)_minmax(7.5rem,40%)] items-center gap-3">
         {dragHandleProps ? (
           <button
-            ref={handleRef}
             type="button"
-            disabled={dragDisabled}
+            {...dragHandleProps}
             aria-label={`Drag to reorder Photo ${displayNumber}`}
-            title="Drag to reorder"
-            className={`mt-1 inline-flex min-h-11 min-w-9 shrink-0 touch-none items-center justify-center rounded text-muted hover:border-foreground hover:text-foreground focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-foreground disabled:cursor-not-allowed disabled:opacity-40 ${
-              dragDisabled ? '' : 'cursor-grab active:cursor-grabbing'
-            } ${handleClassName ?? ''}`}
-            {...handleRest}
+            className="relative cursor-grab touch-none select-none rounded-lg ring-2 ring-foreground active:cursor-grabbing"
           >
-            <svg width="14" height="18" viewBox="0 0 14 18" aria-hidden="true" fill="currentColor">
-              <circle cx="4" cy="3" r="1.5" />
-              <circle cx="10" cy="3" r="1.5" />
-              <circle cx="4" cy="9" r="1.5" />
-              <circle cx="10" cy="9" r="1.5" />
-              <circle cx="4" cy="15" r="1.5" />
-              <circle cx="10" cy="15" r="1.5" />
-            </svg>
+            {preview}
+            <span className="absolute inset-x-0 bottom-0 rounded-b-lg bg-primary py-2 text-sm font-medium text-primary-foreground">
+              ↕ Drag photo
+            </span>
           </button>
-        ) : null}
-        <AnnotatedPhotoThumbnail
-          src={thumbUrl}
-          alt={`Photo ${displayNumber}`}
-          width={photo.width}
-          height={photo.height}
-          marks={photo.marks}
-        />
-        <div className="min-w-0 flex-1">
+        ) : preview}
+        <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between">
             <p className="text-sm font-semibold">Photo {displayNumber}</p>
             <Actions photo={displayNumber}>
-              {onMoveToTop && displayNumber > 1 ? (
-                <button
-                  type="button"
-                  disabled={!canMoveToTop}
-                  onClick={() => onMoveToTop(photo.id)}
-                  className="min-h-11 text-sm font-medium underline underline-offset-4 disabled:opacity-50"
-                >
-                  Move to top
-                </button>
-              ) : null}
               <button
                 type="button"
                 disabled={disabled || removing}
                 onClick={() => onRemove(photo.id)}
-                className="text-danger-foreground min-h-11 text-sm font-medium underline underline-offset-4 disabled:opacity-50"
+                className="text-danger-foreground"
               >
                 {removing ? 'Removing…' : 'Remove photo'}
               </button>
             </Actions>
           </div>
-          <div className="flex flex-wrap gap-x-4">
-            {!noteOpen ? (
-              <button
-                ref={addNoteButtonRef}
-                type="button"
-                disabled={disabled}
-                onClick={handleOpenNote}
-                className="min-h-11 text-sm font-medium underline underline-offset-4 disabled:opacity-50"
-              >
-                Add note
+          {dragHandleProps ? (
+            canMoveToTop && (
+              <button type="button" className="photo-action" onClick={() => onMoveToTop?.(photo.id)}>
+                Move to top
               </button>
-            ) : note.length === 0 ? (
-              <button
-                type="button"
-                disabled={disabled}
-                onClick={handleHideNote}
-                className="min-h-11 text-sm font-medium underline underline-offset-4 disabled:opacity-50"
-              >
-                Hide note
-              </button>
-            ) : null}
-            {onMark ? (
-              <button
-                type="button"
-                disabled={disabled || removing}
-                onClick={() => onMark(photo.id)}
-                className="min-h-11 text-sm font-medium underline underline-offset-4 disabled:opacity-50"
-              >
-                {markCount > 0 ? `Mark (${markCount})` : 'Mark'}
-              </button>
-            ) : null}
-          </div>
+            )
+          ) : (
+            <>
+              {(!noteOpen || !note.length) && (
+                <button
+                  ref={noteOpen ? undefined : addNoteButtonRef}
+                  type="button"
+                  disabled={disabled}
+                  onClick={noteOpen ? handleHideNote : handleOpenNote}
+                  className="photo-action"
+                >
+                  <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
+                    <path d="M4 4h16v12l-5 5H4zM15 21v-5h5M8 9h8M8 13h5" />
+                  </svg>
+                  {noteOpen ? 'Hide note' : 'Add note'}
+                </button>
+              )}
+              {onMark && (
+                <button type="button" disabled={disabled || removing} onClick={() => onMark(photo.id)} className="photo-action">
+                  <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round">
+                    <path d="m4 16 13-13 4 4-13 13-5 1zM14 6l4 4" />
+                  </svg>
+                  Edit photo{markCount ? ` (${markCount})` : ''}
+                </button>
+              )}
+            </>
+          )}
+          {onToggleMove && (
+            <button
+              type="button"
+              onClick={onToggleMove}
+              disabled={dragDisabled}
+              aria-pressed={Boolean(dragHandleProps)}
+              className="min-h-11 rounded-lg text-sm font-medium hover:bg-foreground/5 aria-pressed:bg-primary aria-pressed:text-primary-foreground disabled:opacity-50"
+            >
+              {dragHandleProps ? 'Done' : 'Move'}
+            </button>
+          )}
         </div>
       </div>
       {noteOpen ? (

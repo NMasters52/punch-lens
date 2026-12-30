@@ -389,7 +389,7 @@ export function PhotoMarkupDialog({
             Cancel
           </button>
           <h2 id="photo-markup-title" className="truncate text-sm font-semibold">
-            Mark Photo {displayNumber}
+            Edit photo {displayNumber}
             {marks.length > 0 ? ` (${marks.length})` : ''}
           </h2>
           <div className="flex items-center gap-2">

@@ -55,22 +55,22 @@ describe('PhotoMarkupDialog', () => {
 
     // 1. Default tool is Arrow
     dragOnCanvas(canvas, 40, 40, 200, 100);
-    expect(screen.getByRole('heading', { name: /mark photo 2 \(1\)/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /edit photo 2 \(1\)/i })).toBeInTheDocument();
 
     // 2. Circle tool + yellow color
     await user.click(screen.getByRole('button', { name: /^circle$/i }));
     await user.click(screen.getByRole('button', { name: /yellow color/i }));
     dragOnCanvas(canvas, 100, 40, 300, 160);
-    expect(screen.getByRole('heading', { name: /mark photo 2 \(2\)/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /edit photo 2 \(2\)/i })).toBeInTheDocument();
 
     // 3. Line tool
     await user.click(screen.getByRole('button', { name: /^line$/i }));
     dragOnCanvas(canvas, 20, 180, 380, 180);
-    expect(screen.getByRole('heading', { name: /mark photo 2 \(3\)/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /edit photo 2 \(3\)/i })).toBeInTheDocument();
 
     // 4. Undo removes the line
     await user.click(screen.getByRole('button', { name: /^undo$/i }));
-    expect(screen.getByRole('heading', { name: /mark photo 2 \(2\)/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /edit photo 2 \(2\)/i })).toBeInTheDocument();
 
     // 5. Re-add line, then add Text mark
     dragOnCanvas(canvas, 20, 180, 380, 180);
@@ -80,14 +80,14 @@ describe('PhotoMarkupDialog', () => {
     expect(textInput).toHaveFocus();
     await user.type(textInput, 'Scratch');
     await user.click(screen.getByRole('button', { name: /^place$/i }));
-    expect(screen.getByRole('heading', { name: /mark photo 2 \(4\)/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /edit photo 2 \(4\)/i })).toBeInTheDocument();
 
     // 6. Select and delete the line mark
     await user.click(screen.getByRole('button', { name: /move \/ delete/i }));
     fireEvent.pointerDown(canvas, { pointerId: 1, isPrimary: true, clientX: 200, clientY: 180 });
     fireEvent.pointerUp(canvas, { pointerId: 1, isPrimary: true, clientX: 200, clientY: 180 });
     await user.click(screen.getByRole('button', { name: /^delete mark$/i }));
-    expect(screen.getByRole('heading', { name: /mark photo 2 \(3\)/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /edit photo 2 \(3\)/i })).toBeInTheDocument();
 
     // 7. Save
     await user.click(screen.getByRole('button', { name: /^done$/i }));
