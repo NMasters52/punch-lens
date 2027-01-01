@@ -592,10 +592,14 @@ export function WalkApp({ deps }: WalkAppProps) {
     }
   };
 
-  const handleDismissGettingStarted = () => {
-    setOnboardingDismissed(true);
+  const handleCloseGettingStarted = () => {
     setShowGettingStarted(false);
     setOnboardingExplicit(false);
+  };
+
+  const handleDismissGettingStarted = () => {
+    setOnboardingDismissed(true);
+    handleCloseGettingStarted();
   };
 
   const handleToggleHelp = () => {
@@ -971,7 +975,7 @@ export function WalkApp({ deps }: WalkAppProps) {
               inSampleMode={inSampleMode}
               sampleDisabled={exporting || switchingWalk || recentBusy || sampleBusy}
               onExploreSample={enterSampleWalk}
-              onDismiss={handleDismissGettingStarted}
+              onDismiss={inSampleMode ? handleCloseGettingStarted : handleDismissGettingStarted}
             />
           ) : null}
 

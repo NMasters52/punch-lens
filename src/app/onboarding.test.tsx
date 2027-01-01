@@ -286,6 +286,8 @@ describe('first-time user experience and onboarding', () => {
     expect(screen.queryByRole('button', { name: /explore sample walk/i })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /^close guide$/i }));
     expect(screen.queryByRole('heading', { name: /let's get started/i })).not.toBeInTheDocument();
+    // Closing the guide inside sample mode must not persist permanent onboarding dismissal (RC-1).
+    expect(localStorage.getItem('punch-lens.onboarding-dismissed')).toBeNull();
 
     // Remove all 4 sample photos.
     for (let i = 0; i < 4; i += 1) {
@@ -300,6 +302,21 @@ describe('first-time user experience and onboarding', () => {
     const emptySectionReset = screen.getAllByRole('button', { name: /^reset sample$/i }).at(-1)!;
     await user.click(emptySectionReset);
     expect(screen.getByText('4 of 50 photos')).toBeInTheDocument();
+  });
+
+  it('re-shows Getting Started on reload after closing the guide inside sample mode (RC-1)', async () => {
+    const first = renderApp(buildTestDeps(createFakeWalkStore()));
+    await waitForReady();
+    await first.user.click(screen.getByRole('button', { name: /explore sample walk/i }));
+    await first.user.click(screen.getByRole('button', { name: /help and getting started/i }));
+    await first.user.click(screen.getByRole('button', { name: /^close guide$/i }));
+    expect(localStorage.getItem('punch-lens.onboarding-dismissed')).toBeNull();
+    first.unmount();
+
+    const reloaded = renderApp(buildTestDeps(createFakeWalkStore()));
+    await waitForReady();
+    expect(screen.getByRole('heading', { name: /let's get started/i })).toBeInTheDocument();
+    reloaded.unmount();
   });
 
   it('does not mark Edit a photo done or modified on a no-op Done in sample mode (IR-1)', async () => {
