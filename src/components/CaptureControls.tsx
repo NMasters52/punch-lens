@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type RefObject } from 'react';
+import { useEffect, useId, useState, type ReactNode, type RefObject } from 'react';
 
 type CaptureControlsProps = {
   cameraInputRef: RefObject<HTMLInputElement | null>;
@@ -8,6 +8,7 @@ type CaptureControlsProps = {
   onLibraryChange: (files: FileList | null) => void;
   disabled: boolean;
   disabledReason?: string;
+  notice?: ReactNode;
 };
 
 export function CaptureControls({
@@ -18,6 +19,7 @@ export function CaptureControls({
   onLibraryChange,
   disabled,
   disabledReason,
+  notice,
 }: CaptureControlsProps) {
   const cameraId = useId();
   const libraryId = useId();
@@ -43,6 +45,7 @@ export function CaptureControls({
 
   return (
     <div className="capture-bar shrink-0 border-t border-border bg-surface px-4 pt-2 sm:px-6 pb-[max(.5rem,env(safe-area-inset-bottom))]">
+      {notice ? <div className="mb-2">{notice}</div> : null}
       <div className="flex gap-2">
         <label
           htmlFor={cameraId}
