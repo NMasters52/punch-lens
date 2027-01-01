@@ -123,6 +123,9 @@ export interface WalkStore {
   /** Transactional full clear of walk + photos. Caller confirms first. */
   clearWalk(): Promise<void>;
   listRecentExports(): Promise<RecentExport[]>;
+  /** Lightweight existence check for parked drafts or recent exports without
+   *  hydrating photo or PDF binary payloads. */
+  hasWalkHistory(): Promise<boolean>;
   getRecentExport(walkId: string): Promise<RecentExport | undefined>;
   saveRecentExport(entry: Omit<RecentExport, 'exportedAt'>): Promise<void>;
   getExportEdit(): Promise<ExportEdit | undefined>;
@@ -753,6 +756,17 @@ class WalkStoreImpl implements WalkStore {
     const db = await openDatabase();
     const entries = await db.getAll('recentExports');
     return entries.map(hydrateRecentExport).sort((a, b) => b.exportedAt - a.exportedAt);
+  }
+
+  async hasWalkHistory(): Promise<boolean> {
+    const db = await openDatabase();
+    const tx = db.transaction(['drafts', 'recentExports'], 'readonly');
+    const [draftCount, recentCount] = await Promise.all([
+      tx.objectStore('drafts').count(),
+      tx.objectStore('recentExports').count(),
+    ]);
+    await tx.done;
+    return draftCount > 0 || recentCount > 0;
   }
 
   async getRecentExport(walkId: string): Promise<RecentExport | undefined> {

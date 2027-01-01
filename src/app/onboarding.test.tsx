@@ -72,7 +72,7 @@ describe('first-time user experience and onboarding', () => {
   });
 
   it('lets returning users with an active walk, draft, or recent export resume immediately', async () => {
-    // 1. Existing active walk (even with empty localStorage)
+    // 1. Existing active walk (even with empty localStorage): skips history queries and never hydrates recent exports
     const activeStore = createFakeWalkStore({
       initialHydration: {
         status: 'ok',
@@ -92,13 +92,17 @@ describe('first-time user experience and onboarding', () => {
         ],
       },
     });
+    const activeListRecentSpy = vi.spyOn(activeStore, 'listRecentExports');
+    const activeHasHistorySpy = vi.spyOn(activeStore, 'hasWalkHistory');
     const first = renderApp(buildTestDeps(activeStore));
     await waitForReady();
     expect(screen.queryByRole('heading', { name: /let's get started/i })).not.toBeInTheDocument();
     expect(screen.getByLabelText(/job \/ lot id/i)).toHaveValue('Lot 12');
+    expect(activeListRecentSpy).not.toHaveBeenCalled();
+    expect(activeHasHistorySpy).not.toHaveBeenCalled();
     first.unmount();
 
-    // 2. Empty active walk, but user has a recent export
+    // 2. Empty active walk, but user has a recent export: uses lightweight hasWalkHistory, never listRecentExports
     const recentStore = createFakeWalkStore();
     await recentStore.saveRecentExport({
       filename: 'Lot-99.pdf',
@@ -106,19 +110,35 @@ describe('first-time user experience and onboarding', () => {
       walk: { id: 'w-old', jobId: 'Lot 99', createdAt: 1, updatedAt: 1, status: 'active' },
       photos: [],
     });
+    const recentListSpy = vi.spyOn(recentStore, 'listRecentExports');
+    const recentHasHistorySpy = vi.spyOn(recentStore, 'hasWalkHistory');
     const second = renderApp(buildTestDeps(recentStore));
     await waitForReady();
     expect(screen.queryByRole('heading', { name: /let's get started/i })).not.toBeInTheDocument();
+    expect(recentHasHistorySpy).toHaveBeenCalledTimes(1);
+    expect(recentListSpy).not.toHaveBeenCalled();
     second.unmount();
 
     // 3. Empty active walk, but user has a parked draft
     const draftStore = createFakeWalkStore();
     await draftStore.createWalk('Draft Lot');
     await draftStore.switchWalk({ current: 'park' });
+    const draftListSpy = vi.spyOn(draftStore, 'listDrafts');
     const third = renderApp(buildTestDeps(draftStore));
     await waitForReady();
     expect(screen.queryByRole('heading', { name: /let's get started/i })).not.toBeInTheDocument();
+    expect(draftListSpy).not.toHaveBeenCalled();
     third.unmount();
+
+    // 4. Dismissed preference in localStorage skips hasWalkHistory completely
+    localStorage.setItem('punch-lens.onboarding-dismissed', '1');
+    const dismissedStore = createFakeWalkStore();
+    const dismissedHistorySpy = vi.spyOn(dismissedStore, 'hasWalkHistory');
+    const fourth = renderApp(buildTestDeps(dismissedStore));
+    await waitForReady();
+    expect(screen.queryByRole('heading', { name: /let's get started/i })).not.toBeInTheDocument();
+    expect(dismissedHistorySpy).not.toHaveBeenCalled();
+    fourth.unmount();
   });
 
   it('provides a fully interactive sample walk that stays completely separate from user reports', async () => {

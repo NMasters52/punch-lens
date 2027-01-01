@@ -183,21 +183,18 @@ export function WalkApp({ deps }: WalkAppProps) {
       }
       setReadOnly(!writable);
       try {
-        const [hydration, edit, parkedDrafts, recentList] = await Promise.all([
+        const [hydration, edit] = await Promise.all([
           nextStore.hydrate(() => { if (!cancelled) setUpgradeBlocked(true); }),
           nextStore.getExportEdit(),
-          nextStore.listDrafts().catch(() => []),
-          nextStore.listRecentExports().catch(() => []),
         ]);
         if (cancelled) return;
         setExportEdit(edit);
-        const hasExistingReports =
-          hydration.status === 'ok' ||
-          Boolean(edit) ||
-          parkedDrafts.length > 0 ||
-          recentList.length > 0;
-        if (!isOnboardingDismissed() && !hasExistingReports) {
-          setShowGettingStarted(true);
+        if (!isOnboardingDismissed() && hydration.status !== 'ok' && !edit) {
+          const hasHistory = await nextStore.hasWalkHistory().catch(() => false);
+          if (cancelled) return;
+          if (!hasHistory) {
+            setShowGettingStarted(true);
+          }
         }
         if (hydration.status === 'ok') {
           setWalk(hydration.walk);
