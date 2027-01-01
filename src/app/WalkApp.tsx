@@ -42,6 +42,12 @@ import {
   type ExportArtifactSnapshot,
 } from './useWalkExport';
 
+type ActiveModal =
+  | { kind: 'walk'; prompt: WalkPrompt }
+  | { kind: 'recent'; mode: 'history' | 'replace' | 'cancel-edit' }
+  | { kind: 'markup'; photoId: string }
+  | null;
+
 type ClearedWalkSnapshot = {
   walk: Walk;
   photos: WalkPhoto[];
@@ -59,6 +65,9 @@ export function WalkApp({ deps }: WalkAppProps) {
   const cameraRef = useRef<HTMLInputElement>(null);
   const libraryRef = useRef<HTMLInputElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const saveStateRef = useRef<SaveState>('saved');
+  const restorePositionRef = useRef<ExportEdit | undefined>(undefined);
+  const draftRequestRef = useRef(0);
 
   const scrollWalkTo = useCallback((top: number) => {
     const el = scrollContainerRef.current;
@@ -74,24 +83,19 @@ export function WalkApp({ deps }: WalkAppProps) {
   const [photos, setPhotos] = useState<WalkPhoto[]>([]);
   const [jobIdInput, setJobIdInput] = useState('');
   const [saveState, setSaveState] = useState<SaveState>('saved');
-  const saveStateRef = useRef<SaveState>('saved');
-  const [saveError, setSaveError] = useState<import('../lib/db').StorageError | undefined>();
+  const [saveError, setSaveError] = useState<StorageError | undefined>();
   const [removingIds, setRemovingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [pauseBusy, setPauseBusy] = useState(false);
   const [retrySaveBusy, setRetrySaveBusy] = useState(false);
-  const [walkPrompt, setWalkPrompt] = useState<WalkPrompt | null>(null);
+  const [modal, setModal] = useState<ActiveModal>(null);
   const [drafts, setDrafts] = useState<ParkedDraft[]>([]);
   const [loadingDrafts, setLoadingDrafts] = useState(false);
   const [switchingWalk, setSwitchingWalk] = useState(false);
   const [walkSwitchError, setWalkSwitchError] = useState<string | null>(null);
-  const [recentPrompt, setRecentPrompt] = useState<'history' | 'replace' | 'cancel-edit' | null>(null);
   const [recentExports, setRecentExports] = useState<RecentExport[]>([]);
   const [recentBusy, setRecentBusy] = useState(false);
   const [recentError, setRecentError] = useState<string | null>(null);
   const [exportEdit, setExportEdit] = useState<ExportEdit>();
-  const [markingPhotoId, setMarkingPhotoId] = useState<string | null>(null);
-  const restorePositionRef = useRef<ExportEdit | undefined>(undefined);
-  const draftRequestRef = useRef(0);
   const [clearedUndo, setClearedUndo] = useState<ClearedWalkSnapshot | null>(null);
   const [undoError, setUndoError] = useState<string | null>(null);
 
@@ -230,9 +234,14 @@ export function WalkApp({ deps }: WalkAppProps) {
     scrollWalkTo(top);
   }, [walk, scrollWalkTo]);
 
+  const walkPrompt = modal?.kind === 'walk' ? modal.prompt : null;
+  const recentPrompt = modal?.kind === 'recent' ? modal.mode : null;
+  const markingPhotoId = modal?.kind === 'markup' ? modal.photoId : null;
+
   const committedCount = photos.length;
   const { inFlightCount, failedImports } = photoImports;
   const { exporting, isRecoveryExport, postExport } = walkExport;
+
   const additionsBlocked =
     readOnly ||
     saveState === 'save-failed' ||
@@ -242,12 +251,7 @@ export function WalkApp({ deps }: WalkAppProps) {
   // Mutual exclusion (playbook: prevent import/export/clear races; disable
   // mutations during snapshot/export for this MVP).
   const exportLocked = inFlightCount > 0 || switchingWalk || removingIds.size > 0;
-  const mutationsLocked =
-    exporting ||
-    walkPrompt !== null ||
-    recentPrompt !== null ||
-    switchingWalk ||
-    markingPhotoId !== null;
+  const mutationsLocked = exporting || modal !== null || switchingWalk;
   // Block non-retry switches/edit transitions on 'save-failed', not transient
   // 'unsaved' flushes: note blur flushes synchronously on pointerdown before
   // click, and the store's single save queue orders transitions behind saves.
@@ -376,11 +380,11 @@ export function WalkApp({ deps }: WalkAppProps) {
 
   const handleOpenMarkup = (photoId: string) => {
     if (readOnly || mutationsLocked) return;
-    setMarkingPhotoId(photoId);
+    setModal({ kind: 'markup', photoId });
   };
 
   const handleSaveMarks = (photoId: string, nextMarks: PhotoMark[]) => {
-    setMarkingPhotoId(null);
+    setModal(null);
     if (readOnly || !storeRef.current) return;
     markWalkEdited();
     const previousMarks = photos.find((p) => p.id === photoId)?.marks;
@@ -477,7 +481,7 @@ export function WalkApp({ deps }: WalkAppProps) {
   };
 
   const showRecentExports = async () => {
-    setRecentPrompt('history');
+    setModal({ kind: 'recent', mode: 'history' });
     setRecentError(null);
     setRecentBusy(true);
     try {
@@ -516,7 +520,7 @@ export function WalkApp({ deps }: WalkAppProps) {
       showWalk(next);
       resetArtifact();
       setRecentExports([]);
-      setRecentPrompt(null);
+      setModal(null);
       scrollWalkTo(0);
     } catch {
       setRecentError('Could not open the export for editing. Try again.');
@@ -539,7 +543,7 @@ export function WalkApp({ deps }: WalkAppProps) {
         : await storeRef.current!.finishExportEdit();
       restoreWalk(next, exportEdit);
       resetArtifact();
-      setRecentPrompt(null);
+      setModal(null);
     } catch {
       setRecentError('Could not return to the interrupted walk. Try again.');
     } finally {
@@ -567,7 +571,7 @@ export function WalkApp({ deps }: WalkAppProps) {
     if (exportEdit) {
       void noteBuffer.flushAll();
       setRecentError(null);
-      setRecentPrompt('replace');
+      setModal({ kind: 'recent', mode: 'replace' });
       return;
     }
     scrollWalkTo(0);
@@ -577,7 +581,7 @@ export function WalkApp({ deps }: WalkAppProps) {
   const dismissWalkPrompt = () => {
     draftRequestRef.current += 1;
     setLoadingDrafts(false);
-    setWalkPrompt(null);
+    setModal((cur) => (cur?.kind === 'walk' ? null : cur));
     setWalkSwitchError(null);
   };
 
@@ -602,7 +606,10 @@ export function WalkApp({ deps }: WalkAppProps) {
     }
   };
 
-  const switchWalk = async (options: SwitchWalkOptions): Promise<boolean> => {
+  const switchWalk = async (
+    options: SwitchWalkOptions,
+    { reportDialogError = true } = {},
+  ): Promise<boolean> => {
     const store = storeRef.current;
     if (!store || switchingWalk) return false;
     setSwitchingWalk(true);
@@ -621,7 +628,9 @@ export function WalkApp({ deps }: WalkAppProps) {
       scrollWalkTo(0);
       return true;
     } catch {
-      setWalkSwitchError('Could not switch walks. Try again or keep editing.');
+      if (reportDialogError) {
+        setWalkSwitchError('Could not switch walks. Try again or keep editing.');
+      }
       return false;
     } finally {
       setSwitchingWalk(false);
@@ -635,7 +644,7 @@ export function WalkApp({ deps }: WalkAppProps) {
     const exportArtifact = walkExport.captureSnapshot();
     if (!walk || walkSwitchLocked || !exportArtifact) return;
     if (!canInstantClear) {
-      setWalkPrompt({ kind: 'new' });
+      setModal({ kind: 'walk', prompt: { kind: 'new' } });
       return;
     }
     const snapshot: ClearedWalkSnapshot = {
@@ -644,11 +653,10 @@ export function WalkApp({ deps }: WalkAppProps) {
       failedImports: [...failedImports],
       exportArtifact,
     };
-    const cleared = await switchWalk({ current: 'discard' });
+    const cleared = await switchWalk({ current: 'discard' }, { reportDialogError: false });
     if (cleared) {
       setClearedUndo(snapshot);
     } else {
-      setWalkSwitchError(null);
       setUndoError('Could not clear this walk. Try again.');
     }
   };
@@ -679,7 +687,7 @@ export function WalkApp({ deps }: WalkAppProps) {
     const parked = await loadDrafts();
     if (!parked) return;
     if (parked.length >= MAX_PARKED_DRAFTS) {
-      setWalkPrompt({ kind: 'replace' });
+      setModal({ kind: 'walk', prompt: { kind: 'replace' } });
     } else {
       await switchWalk({ current: 'park' });
     }
@@ -736,11 +744,11 @@ export function WalkApp({ deps }: WalkAppProps) {
                 onClick={() => {
                   if (exportEdit) {
                     setRecentError(null);
-                    setRecentPrompt('cancel-edit');
+                    setModal({ kind: 'recent', mode: 'cancel-edit' });
                   } else if (canInstantClear) {
                     void handleQuickClear();
                   } else {
-                    setWalkPrompt({ kind: 'new' });
+                    setModal({ kind: 'walk', prompt: { kind: 'new' } });
                   }
                 }}
               >
@@ -751,7 +759,7 @@ export function WalkApp({ deps }: WalkAppProps) {
                 className="disabled:opacity-50"
                 disabled={walkSwitchLocked}
                 onClick={() => {
-                  setWalkPrompt({ kind: 'drafts' });
+                  setModal({ kind: 'walk', prompt: { kind: 'drafts' } });
                   void loadDrafts();
                 }}
               >
@@ -916,7 +924,7 @@ export function WalkApp({ deps }: WalkAppProps) {
             photo={target}
             displayNumber={target.order + 1}
             onSave={handleSaveMarks}
-            onClose={() => setMarkingPhotoId(null)}
+            onClose={() => setModal(null)}
           />
         );
       })() : null}
@@ -931,14 +939,14 @@ export function WalkApp({ deps }: WalkAppProps) {
           onReplace={(downloadPrevious) => {
             if (!exportEdit || writeBusy || walkExport.isInFlight()) return;
             if (downloadPrevious) openExport(exportEdit.previous, true);
-            setRecentPrompt(null);
+            setModal(null);
             scrollWalkTo(0);
             void runExport();
           }}
           onCancelEdit={() => void cancelExportEdit()}
           onClose={() => {
             setRecentExports([]);
-            setRecentPrompt(null);
+            setModal(null);
           }}
         />
       )}
@@ -953,7 +961,7 @@ export function WalkApp({ deps }: WalkAppProps) {
           onOpenDraft={(draft) => {
             if (hasCurrentWork) {
               setWalkSwitchError(null);
-              setWalkPrompt({ kind: 'reopen', draft });
+              setModal({ kind: 'walk', prompt: { kind: 'reopen', draft } });
             } else {
               void switchWalk({ current: 'none', draftId: draft.id });
             }
