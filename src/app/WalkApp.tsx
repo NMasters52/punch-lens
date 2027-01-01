@@ -9,7 +9,6 @@ import {
   type SwitchWalkOptions,
   type WalkStore,
 } from '../lib/db';
-import { DecodeError } from '../lib/images';
 import { PdfExportError, type ExportSnapshot } from '../lib/pdf';
 import { CaptureControls } from '../components/CaptureControls';
 import { CapacityIndicator } from '../components/CapacityIndicator';
@@ -29,8 +28,6 @@ import { ThemeToggle } from '../components/ThemeToggle';
 import { WalkSwitchDialog, type WalkPrompt } from '../components/WalkSwitchDialog';
 import {
   MAX_PHOTOS,
-  canAcceptSelection,
-  remainingPhotoCapacity,
   type HydrationResult,
   type PhotoMark,
   type SaveState,
@@ -39,6 +36,7 @@ import {
 } from '../types/walk';
 import type { AppDeps } from './deps';
 import { useNoteBuffer } from './useNoteBuffer';
+import { usePhotoImports } from './usePhotoImports';
 
 type PostExportState = {
   savedToRecent: boolean;
@@ -85,10 +83,6 @@ function walkMatchesRecentExport(walk: Walk, photos: WalkPhoto[], entry: RecentE
   });
 }
 
-function fileKey(file: File): string {
-  return `${file.name}:${file.size}:${file.lastModified}`;
-}
-
 async function blobToArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
   return blob.arrayBuffer();
 }
@@ -111,7 +105,6 @@ export function WalkApp({ deps }: WalkAppProps) {
     if (typeof el.scrollTo === 'function') el.scrollTo(0, top);
     el.scrollTop = top;
   }, []);
-  const importChainRef = useRef<Promise<void>>(Promise.resolve());
 
   const [hydrating, setHydrating] = useState(true);
   const [upgradeBlocked, setUpgradeBlocked] = useState(false);
@@ -122,11 +115,6 @@ export function WalkApp({ deps }: WalkAppProps) {
   const [saveState, setSaveState] = useState<SaveState>('saved');
   const saveStateRef = useRef<SaveState>('saved');
   const [saveError, setSaveError] = useState<import('../lib/db').StorageError | undefined>();
-  const [inFlightCount, setInFlightCount] = useState(0);
-  const [capacityMessage, setCapacityMessage] = useState<string | null>(null);
-  const importPhotoIdsRef = useRef(new Map<string, string>());
-  const [failedImports, setFailedImports] = useState<FailedImport[]>([]);
-  const [retryingImportKey, setRetryingImportKey] = useState<string | null>(null);
   const [removingIds, setRemovingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [pauseBusy, setPauseBusy] = useState(false);
   const [retrySaveBusy, setRetrySaveBusy] = useState(false);
@@ -142,7 +130,6 @@ export function WalkApp({ deps }: WalkAppProps) {
   const [exportEdit, setExportEdit] = useState<ExportEdit>();
   const [markingPhotoId, setMarkingPhotoId] = useState<string | null>(null);
   const restorePositionRef = useRef<ExportEdit | undefined>(undefined);
-  const suspendedFailuresRef = useRef<FailedImport[]>([]);
   const draftRequestRef = useRef(0);
   const [exporting, setExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState<{
@@ -164,6 +151,10 @@ export function WalkApp({ deps }: WalkAppProps) {
   const revertNote = useCallback((photoId: string, previousNote: string) => {
     setPhotos((cur) => cur.map((p) => (p.id === photoId ? { ...p, note: previousNote } : p)));
   }, []);
+  const handlePhotoImported = useCallback((saved: WalkPhoto) => {
+    setPhotos((prev) => [...prev, saved].sort((a, b) => a.order - b.order));
+    setWalk((w) => (w ? { ...w, updatedAt: Date.now() } : w));
+  }, []);
 
   const noteBuffer = useNoteBuffer({
     getStore,
@@ -176,6 +167,24 @@ export function WalkApp({ deps }: WalkAppProps) {
     setClearedUndo(null);
     setUndoError(null);
   }, []);
+
+  const ensureWalk = useCallback(async (): Promise<Walk> => {
+    const s = storeRef.current!;
+    if (walk) return walk;
+    const created = await s.createWalk(jobIdInput);
+    setWalk(created);
+    return created;
+  }, [walk, jobIdInput]);
+
+  const photoImports = usePhotoImports({
+    getStore,
+    normalizeImageFile: deps.normalizeImageFile,
+    committedCount: photos.length,
+    readOnly,
+    ensureWalk,
+    onWalkEdited: markWalkEdited,
+    onPhotoImported: handlePhotoImported,
+  });
 
   useEffect(() => {
     const nextStore = deps.createStore();
@@ -270,6 +279,7 @@ export function WalkApp({ deps }: WalkAppProps) {
   }, [walk, scrollWalkTo]);
 
   const committedCount = photos.length;
+  const { inFlightCount, failedImports } = photoImports;
   const additionsBlocked =
     readOnly ||
     saveState === 'save-failed' ||
@@ -305,14 +315,6 @@ export function WalkApp({ deps }: WalkAppProps) {
     return undefined;
   }, [readOnly, saveState, walk?.status, committedCount, inFlightCount]);
 
-  const ensureWalk = useCallback(async (): Promise<Walk> => {
-    const s = storeRef.current!;
-    if (walk) return walk;
-    const created = await s.createWalk(jobIdInput);
-    setWalk(created);
-    return created;
-  }, [walk, jobIdInput]);
-
   const persistJobId = useCallback(
     (value: string) => {
       if (readOnly || !storeRef.current) return;
@@ -335,95 +337,12 @@ export function WalkApp({ deps }: WalkAppProps) {
     persistJobId(value);
   };
 
-  const importOne = useCallback(
-    async (file: File, nextOrder: number) => {
-      const s = storeRef.current!;
-      const normalized = await deps.normalizeImageFile(file);
-      const id = globalThis.crypto?.randomUUID?.() ?? `photo-${Date.now()}-${nextOrder}`;
-      importPhotoIdsRef.current.set(fileKey(file), id);
-      const saved = await s.appendPhoto({
-        id,
-        blob: normalized.blob,
-        mimeType: normalized.mimeType,
-        width: normalized.width,
-        height: normalized.height,
-        note: '',
-        createdAt: Date.now(),
-        order: nextOrder,
-      });
-      importPhotoIdsRef.current.delete(fileKey(file));
-      setPhotos((prev) => [...prev, saved].sort((a, b) => a.order - b.order));
-      setWalk((w) => (w ? { ...w, updatedAt: Date.now() } : w));
-    },
-    [deps],
-  );
-
-  const processFilesInOrder = useCallback(
-    (files: File[]) => {
-      const s = storeRef.current;
-      if (!s || readOnly) return;
-
-      const selectionCount = files.length;
-      const remaining = remainingPhotoCapacity(committedCount);
-      if (!canAcceptSelection(selectionCount, committedCount, inFlightCount)) {
-        setCapacityMessage(
-          `That selection has ${selectionCount} photos but only ${Math.max(
-            0,
-            remaining - inFlightCount,
-          )} spaces remain. Nothing was imported.`,
-        );
-        return Promise.resolve();
-      }
-      setCapacityMessage(null);
-      markWalkEdited();
-
-      setInFlightCount((n) => n + selectionCount);
-      importChainRef.current = importChainRef.current.then(async () => {
-        try {
-          await ensureWalk();
-          const s = storeRef.current!;
-          for (let i = 0; i < files.length; i += 1) {
-            const file = files[i]!;
-            const key = fileKey(file);
-            try {
-              const order = await s.countPhotos();
-              await importOne(file, order);
-              setFailedImports((prev) => prev.filter((f) => f.key !== key));
-            } catch (err) {
-              const message =
-                err instanceof DecodeError
-                  ? err.message
-                  : err instanceof Error
-                    ? err.message
-                    : 'Import failed';
-              setFailedImports((prev) => {
-                const without = prev.filter((f) => f.key !== key);
-                return [...without, { key, name: file.name, file, message }];
-              });
-            } finally {
-              setInFlightCount((n) => Math.max(0, n - 1));
-            }
-          }
-        } catch {
-          setInFlightCount((n) => Math.max(0, n - selectionCount));
-        }
-      });
-      return importChainRef.current;
-    },
-    [readOnly, committedCount, inFlightCount, ensureWalk, importOne, markWalkEdited],
-  );
-
   const handleFileSelection = (fileList: FileList | null) => {
-    if (mutationsLocked || !fileList || fileList.length === 0) return;
-    const files = Array.from(fileList);
-    processFilesInOrder(files);
+    photoImports.selectFiles(fileList, mutationsLocked);
   };
 
   const retryFailedImport = (key: string) => {
-    const item = failedImports.find((f) => f.key === key);
-    if (!item || readOnly || additionsBlocked || mutationsLocked) return;
-    setRetryingImportKey(key);
-    void processFilesInOrder([item.file])?.finally(() => setRetryingImportKey(null));
+    photoImports.retry(key, additionsBlocked || mutationsLocked);
   };
 
   const handleNoteChange = (photoId: string, note: string) => {
@@ -576,21 +495,11 @@ export function WalkApp({ deps }: WalkAppProps) {
         setWalk(hydration.walk);
         setPhotos(hydration.photos);
         setJobIdInput(hydration.walk.jobId);
-        // Match storage retries to their original file, preserving unrelated
-        // decode failures without offering to import recovered photos twice.
-        const committedIds = new Set(hydration.photos.map((photo) => photo.id));
-        const recoveredKeys = new Set<string>();
-        for (const [key, id] of importPhotoIdsRef.current) {
-          if (committedIds.has(id)) {
-            recoveredKeys.add(key);
-            importPhotoIdsRef.current.delete(key);
-          }
-        }
-        setFailedImports((current) => current.filter((item) => !recoveredKeys.has(item.key)));
+        photoImports.reconcileRecovered(hydration.photos);
       } else {
         setWalk(null);
         setPhotos([]);
-        setFailedImports([]);
+        photoImports.reset();
       }
     } catch {
       // Banner already shows the failure; keep it.
@@ -617,16 +526,13 @@ export function WalkApp({ deps }: WalkAppProps) {
     setWalk(next.status === 'ok' ? next.walk : null);
     setPhotos(next.status === 'ok' ? next.photos : []);
     setJobIdInput(next.status === 'ok' ? next.walk.jobId : unstartedJobId);
-    importPhotoIdsRef.current.clear();
-    setFailedImports(failures);
-    setCapacityMessage(null);
+    photoImports.reset(failures);
     markWalkEdited();
   };
 
   const restoreWalk = (next: HydrationResult, edit: ExportEdit) => {
     restorePositionRef.current = edit;
-    showWalk(next, edit.unstartedJobId, suspendedFailuresRef.current);
-    suspendedFailuresRef.current = [];
+    showWalk(next, edit.unstartedJobId, photoImports.takeSuspendedFailures());
     setExportEdit(undefined);
   };
 
@@ -665,7 +571,7 @@ export function WalkApp({ deps }: WalkAppProps) {
     try {
       await noteBuffer.flushAll();
       const next = await storeRef.current!.beginExportEdit(id, position);
-      suspendedFailuresRef.current = failedImports;
+      photoImports.suspendFailures();
       setExportEdit({ ...position, previous: { filename: entry.filename, pdf: entry.pdf } });
       showWalk(next);
       resetExportArtifact();
@@ -1117,16 +1023,16 @@ export function WalkApp({ deps }: WalkAppProps) {
 
           <CapacityIndicator committedCount={committedCount} inFlightCount={inFlightCount} />
 
-          {capacityMessage ? (
+          {photoImports.capacityMessage ? (
             <p className="mb-3 border border-foreground px-3 py-2 text-sm" role="alert">
-              {capacityMessage}
+              {photoImports.capacityMessage}
             </p>
           ) : null}
 
           <FailedImportList
             failures={failedImports}
             onRetry={retryFailedImport}
-            retryingKey={retryingImportKey}
+            retryingKey={photoImports.retryingImportKey}
           />
 
           {walk && walkStatus === 'paused' ? (
