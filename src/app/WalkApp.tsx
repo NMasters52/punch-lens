@@ -38,15 +38,7 @@ import {
   type WalkPhoto,
 } from '../types/walk';
 import type { AppDeps } from './deps';
-
-const NOTE_DEBOUNCE_MS = 400;
-
-type PendingNoteEdit = {
-  note: string;
-  previous: string;
-  version: number;
-  timer: ReturnType<typeof setTimeout>;
-};
+import { useNoteBuffer } from './useNoteBuffer';
 
 type PostExportState = {
   savedToRecent: boolean;
@@ -136,9 +128,6 @@ export function WalkApp({ deps }: WalkAppProps) {
   const [failedImports, setFailedImports] = useState<FailedImport[]>([]);
   const [retryingImportKey, setRetryingImportKey] = useState<string | null>(null);
   const [removingIds, setRemovingIds] = useState<ReadonlySet<string>>(() => new Set());
-  const pendingNotesRef = useRef(new Map<string, PendingNoteEdit>());
-  const noteVersionRef = useRef(new Map<string, number>());
-  const [pendingNoteCount, setPendingNoteCount] = useState(0);
   const [pauseBusy, setPauseBusy] = useState(false);
   const [retrySaveBusy, setRetrySaveBusy] = useState(false);
   const [walkPrompt, setWalkPrompt] = useState<WalkPrompt | null>(null);
@@ -169,6 +158,18 @@ export function WalkApp({ deps }: WalkAppProps) {
   const [clearedUndo, setClearedUndo] = useState<ClearedWalkSnapshot | null>(null);
   const [undoError, setUndoError] = useState<string | null>(null);
   const exportObjectUrlRef = useRef<string | null>(null);
+
+  const getStore = useCallback(() => storeRef.current, []);
+  const getSaveState = useCallback(() => saveStateRef.current, []);
+  const revertNote = useCallback((photoId: string, previousNote: string) => {
+    setPhotos((cur) => cur.map((p) => (p.id === photoId ? { ...p, note: previousNote } : p)));
+  }, []);
+
+  const noteBuffer = useNoteBuffer({
+    getStore,
+    getSaveState,
+    onRevertNote: revertNote,
+  });
 
   const markWalkEdited = useCallback(() => {
     setPostExport(null);
@@ -246,10 +247,6 @@ export function WalkApp({ deps }: WalkAppProps) {
     return () => {
       cancelled = true;
       unsub?.();
-      for (const entry of pendingNotesRef.current.values()) {
-        clearTimeout(entry.timer);
-      }
-      pendingNotesRef.current.clear();
       storeCleanupRef.current = initialization.then(() => nextStore.releaseWriterLock());
       if (exportObjectUrlRef.current) URL.revokeObjectURL(exportObjectUrlRef.current);
     };
@@ -429,119 +426,18 @@ export function WalkApp({ deps }: WalkAppProps) {
     void processFilesInOrder([item.file])?.finally(() => setRetryingImportKey(null));
   };
 
-  const syncPendingNoteCount = useCallback(() => {
-    setPendingNoteCount(pendingNotesRef.current.size);
-  }, []);
-
-  const clearAllPendingNotes = useCallback(() => {
-    for (const entry of pendingNotesRef.current.values()) {
-      clearTimeout(entry.timer);
-    }
-    pendingNotesRef.current.clear();
-    noteVersionRef.current.clear();
-    setPendingNoteCount(0);
-  }, []);
-
-  const cancelPendingNote = useCallback(
-    (photoId: string) => {
-      const entry = pendingNotesRef.current.get(photoId);
-      if (entry) {
-        clearTimeout(entry.timer);
-        pendingNotesRef.current.delete(photoId);
-        syncPendingNoteCount();
-      }
-      noteVersionRef.current.set(photoId, (noteVersionRef.current.get(photoId) ?? 0) + 1);
-    },
-    [syncPendingNoteCount],
-  );
-
-  const commitNoteToStore = useCallback(
-    (photoId: string, note: string, previous: string, version: number): Promise<void> => {
-      const store = storeRef.current;
-      if (!store) return Promise.resolve();
-      return store.updateNote(photoId, note).catch((err) => {
-        // Precondition miss (photo removed elsewhere/earlier): revert only if
-        // no newer edit superseded this write.
-        if (err instanceof StorageError && err.precondition) {
-          if (noteVersionRef.current.get(photoId) === version) {
-            setPhotos((cur) =>
-              cur.map((p) => (p.id === photoId ? { ...p, note: previous } : p)),
-            );
-          }
-        }
-      });
-    },
-    [],
-  );
-
-  const flushPendingNote = useCallback(
-    (photoId: string): Promise<void> => {
-      const entry = pendingNotesRef.current.get(photoId);
-      if (!entry) return Promise.resolve();
-      clearTimeout(entry.timer);
-      pendingNotesRef.current.delete(photoId);
-      syncPendingNoteCount();
-      return commitNoteToStore(photoId, entry.note, entry.previous, entry.version);
-    },
-    [commitNoteToStore, syncPendingNoteCount],
-  );
-
-  const flushAllPendingNotes = useCallback((): Promise<void> => {
-    const entries = Array.from(pendingNotesRef.current.entries());
-    if (entries.length === 0) return Promise.resolve();
-    for (const [, entry] of entries) {
-      clearTimeout(entry.timer);
-    }
-    pendingNotesRef.current.clear();
-    syncPendingNoteCount();
-    return Promise.all(
-      entries.map(([photoId, entry]) =>
-        commitNoteToStore(photoId, entry.note, entry.previous, entry.version),
-      ),
-    ).then(() => undefined);
-  }, [commitNoteToStore, syncPendingNoteCount]);
-
-  useEffect(() => {
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'hidden') {
-        void flushAllPendingNotes();
-      }
-    };
-    const onPageHide = () => {
-      void flushAllPendingNotes();
-    };
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    window.addEventListener('pagehide', onPageHide);
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      window.removeEventListener('pagehide', onPageHide);
-    };
-  }, [flushAllPendingNotes]);
-
   const handleNoteChange = (photoId: string, note: string) => {
     if (readOnly || mutationsLocked || !storeRef.current) return;
     markWalkEdited();
-    const version = (noteVersionRef.current.get(photoId) ?? 0) + 1;
-    noteVersionRef.current.set(photoId, version);
-    const existing = pendingNotesRef.current.get(photoId);
-    const previous = existing ? existing.previous : (photos.find((p) => p.id === photoId)?.note ?? '');
+    const currentNote = photos.find((p) => p.id === photoId)?.note ?? '';
     setPhotos((prev) => prev.map((p) => (p.id === photoId ? { ...p, note } : p)));
-    if (existing) clearTimeout(existing.timer);
-    const timer = setTimeout(() => {
-      void flushPendingNote(photoId);
-    }, NOTE_DEBOUNCE_MS);
-    pendingNotesRef.current.set(photoId, { note, previous, version, timer });
-    syncPendingNoteCount();
-  };
-
-  const handleNoteBlur = (photoId: string) => {
-    void flushPendingNote(photoId);
+    noteBuffer.edit(photoId, note, currentNote);
   };
 
   const handleRemove = async (photoId: string) => {
     if (readOnly || !storeRef.current) return;
     markWalkEdited();
-    cancelPendingNote(photoId);
+    noteBuffer.cancel(photoId);
     setRemovingIds((prev) => {
       const next = new Set(prev);
       next.add(photoId);
@@ -645,13 +541,7 @@ export function WalkApp({ deps }: WalkAppProps) {
     if (readOnly || !storeRef.current || !walk) return;
     setPauseBusy(true);
     try {
-      if (saveStateRef.current === 'save-failed') {
-        // Queue is latched on a storage failure: enqueue without awaiting so
-        // setStatus('paused') can fail fast instead of hanging until retry.
-        void flushAllPendingNotes();
-      } else {
-        await flushAllPendingNotes();
-      }
+      await noteBuffer.flushAll();
       await storeRef.current.setStatus('paused');
       setWalk({ ...walk, status: 'paused' });
     } catch {
@@ -676,7 +566,7 @@ export function WalkApp({ deps }: WalkAppProps) {
     if (!storeRef.current) return;
     setRetrySaveBusy(true);
     try {
-      void flushAllPendingNotes();
+      void noteBuffer.flushAll();
       await storeRef.current.retryPendingSaves();
       // A retried mutation's original caller has already handled the
       // rejection; reconcile visible state from committed data so recovered
@@ -723,7 +613,7 @@ export function WalkApp({ deps }: WalkAppProps) {
   };
 
   const showWalk = (next: HydrationResult, unstartedJobId = '', failures: FailedImport[] = []) => {
-    clearAllPendingNotes();
+    noteBuffer.clearAll();
     setWalk(next.status === 'ok' ? next.walk : null);
     setPhotos(next.status === 'ok' ? next.photos : []);
     setJobIdInput(next.status === 'ok' ? next.walk.jobId : unstartedJobId);
@@ -773,7 +663,7 @@ export function WalkApp({ deps }: WalkAppProps) {
     setRecentBusy(true);
     setRecentError(null);
     try {
-      await flushAllPendingNotes();
+      await noteBuffer.flushAll();
       const next = await storeRef.current!.beginExportEdit(id, position);
       suspendedFailuresRef.current = failedImports;
       setExportEdit({ ...position, previous: { filename: entry.filename, pdf: entry.pdf } });
@@ -794,7 +684,7 @@ export function WalkApp({ deps }: WalkAppProps) {
     setRecentBusy(true);
     setRecentError(null);
     try {
-      clearAllPendingNotes();
+      noteBuffer.clearAll();
       // A blocked save queue rejects finishExportEdit outright; discard drops
       // the parked edit saves so the interrupted walk stays reachable even
       // when saving keeps failing.
@@ -823,16 +713,10 @@ export function WalkApp({ deps }: WalkAppProps) {
         .sort((a, b) => a.order - b.order)
         .map((p) => ({
           ...p,
-          note: pendingNotesRef.current.get(p.id)?.note ?? p.note,
+          note: noteBuffer.getPendingNote(p.id) ?? p.note,
         }));
       if (!recovery) {
-        if (saveStateRef.current === 'save-failed') {
-          // Do not hang PDF export behind a blocked save queue; snapshotPhotos
-          // already contains the latest note text.
-          void flushAllPendingNotes();
-        } else {
-          await flushAllPendingNotes();
-        }
+        await noteBuffer.flushAll();
       }
       const snapshot: ExportSnapshot = {
         jobId: jobIdInput,
@@ -897,7 +781,7 @@ export function WalkApp({ deps }: WalkAppProps) {
 
   const requestExport = () => {
     if (exportEdit) {
-      void flushAllPendingNotes();
+      void noteBuffer.flushAll();
       setRecentError(null);
       setRecentPrompt('replace');
       return;
@@ -976,9 +860,9 @@ export function WalkApp({ deps }: WalkAppProps) {
     setUndoError(null);
     try {
       if (options.current === 'discard') {
-        clearAllPendingNotes();
+        noteBuffer.clearAll();
       } else {
-        await flushAllPendingNotes();
+        await noteBuffer.flushAll();
       }
       const next = await store.switchWalk(options);
       showWalk(next);
@@ -1071,7 +955,7 @@ export function WalkApp({ deps }: WalkAppProps) {
   // A job ID typed before the walk exists or a debounced note waiting to flush
   // lives only in state — never show 'Saved' for it.
   const effectiveSaveState: SaveState =
-    saveState === 'saved' && ((!walk && jobIdInput.trim() !== '') || pendingNoteCount > 0)
+    saveState === 'saved' && ((!walk && jobIdInput.trim() !== '') || noteBuffer.hasPending)
       ? 'unsaved'
       : saveState;
 
@@ -1258,7 +1142,7 @@ export function WalkApp({ deps }: WalkAppProps) {
           <PhotoQueue
             photos={photos}
             onNoteChange={handleNoteChange}
-            onNoteBlur={handleNoteBlur}
+            onNoteBlur={noteBuffer.blur}
             onRemove={handleRemove}
             onMark={handleOpenMarkup}
             onReorder={handleReorderPhotos}
