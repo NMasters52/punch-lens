@@ -32,6 +32,7 @@ import { openDB, type IDBPDatabase } from 'idb';
 import type { HydrationResult, PhotoMark, SaveState, Walk, WalkPhoto, WalkStatus } from '../types/walk';
 import { MAX_PHOTOS } from '../types/walk';
 import { createLegacyBlobMigrator } from './db/legacyMigration';
+import { SaveQueue } from './db/saveQueue';
 import {
   DB_NAME,
   DB_VERSION,
@@ -402,38 +403,14 @@ const legacyMigrator = createLegacyBlobMigrator({
   stripPhotoBlob,
 });
 
-type QueueWaiter<T> = {
-  resolve: (value: T) => void;
-  reject: (err: unknown) => void;
-};
-
-type QueueJob<T> = {
-  label: string;
-  notePhotoId?: string;
-  updateNoteValue?: (note: string) => void;
-  marksPhotoId?: string;
-  updateMarksValue?: (marks: PhotoMark[]) => void;
-  updateReorderIds?: (orderedPhotoIds: string[]) => void;
-  run: () => Promise<T>;
-  waiters: QueueWaiter<T>[];
-  retryOnFailure: boolean;
-};
-
-function resolveWaiters<T>(job: QueueJob<T>, value: T): void {
-  for (const waiter of job.waiters) waiter.resolve(value);
-}
-
-function rejectWaiters<T>(job: QueueJob<T>, err: unknown): void {
-  for (const waiter of job.waiters) waiter.reject(err);
-}
-
 class WalkStoreImpl implements WalkStore {
-  private saveState: SaveState = 'saved';
-  private lastError: StorageError | undefined;
-  private listeners = new Set<(state: SaveState, error?: StorageError) => void>();
-  private pending: QueueJob<unknown>[] = [];
-  private running = false;
-  private blockedJob: QueueJob<unknown> | null = null;
+  private readonly queue = new SaveQueue<StorageError>({
+    normalizeError: toStorageError,
+    createDiscardedError: () =>
+      new StorageError('transaction', 'Pending save discarded', { precondition: true }),
+    createBlockedIdleError: () =>
+      new StorageError('unknown', 'Save failed before pause'),
+  });
   private readonly lockManager: LockManagerLike | null;
   private readOnly = false;
   private releaseRequested = false;
@@ -442,107 +419,6 @@ class WalkStoreImpl implements WalkStore {
 
   constructor(lockManager: LockManagerLike | null) {
     this.lockManager = lockManager;
-  }
-
-  private emit(state: SaveState, error?: StorageError) {
-    this.saveState = state;
-    this.lastError = error;
-    for (const listener of this.listeners) {
-      listener(state, error);
-    }
-  }
-
-  private emitCurrent(listener: (state: SaveState, error?: StorageError) => void) {
-    listener(this.saveState, this.lastError);
-  }
-
-  private blockQueue(job: QueueJob<unknown>, error: StorageError) {
-    this.blockedJob = job;
-    rejectWaiters(job, error);
-    this.pending = this.pending.filter((pending) => {
-      if (!pending.retryOnFailure) rejectWaiters(pending, error);
-      return pending.retryOnFailure;
-    });
-    this.emit('save-failed', error);
-  }
-
-  private enqueue<T>(
-    label: string,
-    run: () => Promise<T>,
-    retryOnFailure = true,
-    abandonPending = false,
-    extra?: Pick<
-      QueueJob<T>,
-      'notePhotoId' | 'updateNoteValue' | 'marksPhotoId' | 'updateMarksValue' | 'updateReorderIds'
-    >,
-  ): Promise<T> {
-    return new Promise<T>((resolve, reject) => {
-      if (this.blockedJob) {
-        if (abandonPending) {
-          // Drop the autosaves parked behind the blocked queue — they target
-          // the edit walk being discarded — and clear the failure latch so
-          // this job can run and the queue drains normally afterwards. The
-          // blocked job itself was already rejected when the queue stalled.
-          const abandoned = this.pending;
-          this.pending = [];
-          this.blockedJob = null;
-          const discardedErr = new StorageError('transaction', 'Pending save discarded', {
-            precondition: true,
-          });
-          for (const parked of abandoned) {
-            rejectWaiters(parked, discardedErr);
-          }
-        } else if (!retryOnFailure) {
-          reject(this.lastError);
-          return;
-        }
-      }
-      const job: QueueJob<T> = {
-        label,
-        run,
-        waiters: [{ resolve, reject }],
-        retryOnFailure,
-        ...extra,
-      };
-      this.pending.push(job as QueueJob<unknown>);
-      // While a failure blocks the queue, the failure stays latched: emitting
-      // 'unsaved' here would hide the banner, unblock additions, and stall.
-      if (!this.blockedJob) {
-        this.emit('unsaved');
-      }
-      void this.pump();
-    });
-  }
-
-  private async pump(): Promise<void> {
-    if (this.running || this.blockedJob) return;
-    this.running = true;
-    try {
-      while (this.pending.length > 0 && !this.blockedJob) {
-        const job = this.pending.shift()!;
-        try {
-          const result = await job.run();
-          resolveWaiters(job, result);
-        } catch (err) {
-          const storageErr = toStorageError(err);
-          if (!job.retryOnFailure || storageErr.precondition) {
-            // Only retry autosaves. Switching walks requires a fresh user action.
-            rejectWaiters(job, storageErr);
-            continue;
-          }
-          this.blockQueue(job, storageErr);
-          break;
-        }
-      }
-      if (!this.blockedJob && this.pending.length === 0) {
-        this.emit('saved');
-      }
-    } finally {
-      this.running = false;
-      if (!this.blockedJob && this.pending.length > 0) {
-        void this.pump();
-      }
-    }
   }
 
   async acquireWriterLock(): Promise<boolean> {
@@ -616,7 +492,7 @@ class WalkStoreImpl implements WalkStore {
   }
 
   createWalk(jobId: string): Promise<Walk> {
-    return this.enqueue('createWalk', async () => {
+    return this.queue.enqueue(async () => {
       await dbTestHooks.beforeQueuedTransaction?.('createWalk');
       const db = await openDatabase();
       const existing = await this.readCurrentWalk(db);
@@ -646,7 +522,7 @@ class WalkStoreImpl implements WalkStore {
   }
 
   appendPhoto(photo: Omit<WalkPhoto, 'walkId'>): Promise<WalkPhoto> {
-    return this.enqueue('appendPhoto', async () => {
+    return this.queue.enqueue(async () => {
       await dbTestHooks.beforeQueuedTransaction?.('appendPhoto');
       const db = await openDatabase();
       await legacyMigrator.ensureMigrated(db);
@@ -689,7 +565,7 @@ class WalkStoreImpl implements WalkStore {
   }
 
   removePhoto(photoId: string): Promise<WalkPhoto[]> {
-    return this.enqueue('removePhoto', async () => {
+    return this.queue.enqueue(async () => {
       await dbTestHooks.beforeQueuedTransaction?.('removePhoto');
       const db = await openDatabase();
       await legacyMigrator.ensureMigrated(db);
@@ -734,22 +610,7 @@ class WalkStoreImpl implements WalkStore {
 
   reorderPhotos(orderedPhotoIds: string[]): Promise<void> {
     const nextIds = [...orderedPhotoIds];
-    for (let i = this.pending.length - 1; i >= 0; i--) {
-      const job = this.pending[i]!;
-      if (job.label !== 'reorderPhotos' && job.label !== 'updateNote' && job.label !== 'updateMarks' && job.label !== 'updateJobId') {
-        break;
-      }
-      if (job.label === 'reorderPhotos' && job.updateReorderIds) {
-        job.updateReorderIds(nextIds);
-        return new Promise<void>((resolve, reject) => {
-          (job as QueueJob<void>).waiters.push({ resolve, reject });
-        });
-      }
-    }
-
-    let latestOrder = nextIds;
-    return this.enqueue(
-      'reorderPhotos',
+    return this.queue.enqueue(
       async () => {
         await dbTestHooks.beforeQueuedTransaction?.('reorderPhotos');
         const db = await openDatabase();
@@ -763,17 +624,17 @@ class WalkStoreImpl implements WalkStore {
         const walkStore = tx.objectStore('walks');
         const existing = await photoStore.index('byWalkId').getAll(walk.id);
         const byId = new Map(existing.map((row) => [row.id, row]));
-        const uniqueIds = new Set(latestOrder);
+        const uniqueIds = new Set(nextIds);
         if (
-          latestOrder.length !== existing.length ||
+          nextIds.length !== existing.length ||
           uniqueIds.size !== existing.length ||
-          latestOrder.some((id) => !byId.has(id))
+          nextIds.some((id) => !byId.has(id))
         ) {
           await tx.done;
           throw new StorageError('unknown', 'Photo list changed', { precondition: true });
         }
-        for (let i = 0; i < latestOrder.length; i++) {
-          const row = byId.get(latestOrder[i]!)!;
+        for (let i = 0; i < nextIds.length; i++) {
+          const row = byId.get(nextIds[i]!)!;
           if (row.order !== i) {
             await photoStore.put({ ...row, order: i });
           }
@@ -781,35 +642,12 @@ class WalkStoreImpl implements WalkStore {
         await walkStore.put({ ...walk, updatedAt: Date.now() });
         await tx.done;
       },
-      true,
-      false,
-      {
-        updateReorderIds: (ids) => {
-          latestOrder = ids;
-        },
-      },
+      { structural: false, coalesceKey: 'reorder' },
     );
   }
 
   updateNote(photoId: string, note: string): Promise<void> {
-    // Coalesce superseded note edits for the same photo while still pending in
-    // the queue (never crossing a structural mutation).
-    for (let i = this.pending.length - 1; i >= 0; i--) {
-      const job = this.pending[i]!;
-      if (job.label !== 'updateNote' && job.label !== 'updateMarks' && job.label !== 'updateJobId') {
-        break;
-      }
-      if (job.notePhotoId === photoId && job.updateNoteValue) {
-        job.updateNoteValue(note);
-        return new Promise<void>((resolve, reject) => {
-          (job as QueueJob<void>).waiters.push({ resolve, reject });
-        });
-      }
-    }
-
-    let latestNote = note;
-    return this.enqueue(
-      'updateNote',
+    return this.queue.enqueue(
       async () => {
         await dbTestHooks.beforeQueuedTransaction?.('updateNote');
         const db = await openDatabase();
@@ -822,41 +660,19 @@ class WalkStoreImpl implements WalkStore {
           throw new StorageError('unknown', 'Photo not found', { precondition: true });
         }
         const nextPhoto: StoredPhoto = 'blob' in photo
-          ? { ...photo, note: latestNote }
-          : { ...stripPhotoBlob(photo), note: latestNote };
+          ? { ...photo, note }
+          : { ...stripPhotoBlob(photo), note };
         await tx.objectStore('photos').put(nextPhoto);
         await tx.objectStore('walks').put({ ...walk, updatedAt: Date.now() });
         await tx.done;
       },
-      true,
-      false,
-      {
-        notePhotoId: photoId,
-        updateNoteValue: (next) => {
-          latestNote = next;
-        },
-      },
+      { structural: false, coalesceKey: `note:${photoId}` },
     );
   }
 
   updateMarks(photoId: string, marks: PhotoMark[]): Promise<void> {
     const cloned = cloneMarks(marks) ?? [];
-    for (let i = this.pending.length - 1; i >= 0; i--) {
-      const job = this.pending[i]!;
-      if (job.label !== 'updateMarks' && job.label !== 'updateNote' && job.label !== 'updateJobId') {
-        break;
-      }
-      if (job.marksPhotoId === photoId && job.updateMarksValue) {
-        job.updateMarksValue(cloned);
-        return new Promise<void>((resolve, reject) => {
-          (job as QueueJob<void>).waiters.push({ resolve, reject });
-        });
-      }
-    }
-
-    let latestMarks = cloned;
-    return this.enqueue(
-      'updateMarks',
+    return this.queue.enqueue(
       async () => {
         await dbTestHooks.beforeQueuedTransaction?.('updateMarks');
         const db = await openDatabase();
@@ -868,7 +684,7 @@ class WalkStoreImpl implements WalkStore {
         if (!photo || photo.walkId !== walk.id) {
           throw new StorageError('unknown', 'Photo not found', { precondition: true });
         }
-        const normalizedMarks = cloneMarks(latestMarks);
+        const normalizedMarks = cloneMarks(cloned);
         const base = 'blob' in photo ? { ...photo } : stripPhotoBlob(photo);
         if (normalizedMarks) {
           base.marks = normalizedMarks;
@@ -879,54 +695,29 @@ class WalkStoreImpl implements WalkStore {
         await tx.objectStore('walks').put({ ...walk, updatedAt: Date.now() });
         await tx.done;
       },
-      true,
-      false,
-      {
-        marksPhotoId: photoId,
-        updateMarksValue: (next) => {
-          latestMarks = next;
-        },
-      },
+      { structural: false, coalesceKey: `marks:${photoId}` },
     );
   }
 
   updateJobId(jobId: string): Promise<void> {
-    return this.enqueue('updateJobId', async () => {
-      await dbTestHooks.beforeQueuedTransaction?.('updateJobId');
-      const db = await openDatabase();
-      const walk = await this.readCurrentWalk(db);
-      if (!walk) throw new StorageError('unknown', 'No walk', { precondition: true });
-      const tx = db.transaction('walks', 'readwrite');
-      await tx.store.put({ ...walk, jobId, updatedAt: Date.now() });
-      await tx.done;
-    });
+    return this.queue.enqueue(
+      async () => {
+        await dbTestHooks.beforeQueuedTransaction?.('updateJobId');
+        const db = await openDatabase();
+        const walk = await this.readCurrentWalk(db);
+        if (!walk) throw new StorageError('unknown', 'No walk', { precondition: true });
+        const tx = db.transaction('walks', 'readwrite');
+        await tx.store.put({ ...walk, jobId, updatedAt: Date.now() });
+        await tx.done;
+      },
+      { structural: false },
+    );
   }
 
   setStatus(status: WalkStatus): Promise<void> {
-    const waitForIdle =
-      status === 'paused'
-        ? new Promise<void>((resolve, reject) => {
-            const check = () => {
-              // A blocked queue means pending saves failed: settle pause
-              // promptly instead of spinning busy until a manual retry.
-              if (this.blockedJob) {
-                reject(
-                  this.lastError ??
-                    new StorageError('unknown', 'Save failed before pause'),
-                );
-                return;
-              }
-              if (this.pending.length > 0 || this.running) {
-                setTimeout(check, 0);
-                return;
-              }
-              resolve();
-            };
-            check();
-          })
-        : Promise.resolve();
+    const waitForIdle = status === 'paused' ? this.queue.waitForIdle() : Promise.resolve();
     return waitForIdle.then(() =>
-      this.enqueue('setStatus', async () => {
+      this.queue.enqueue(async () => {
         await dbTestHooks.beforeQueuedTransaction?.('setStatus');
         const db = await openDatabase();
         const walk = await this.readCurrentWalk(db);
@@ -939,7 +730,7 @@ class WalkStoreImpl implements WalkStore {
   }
 
   clearWalk(): Promise<void> {
-    return this.enqueue('clearWalk', async () => {
+    return this.queue.enqueue(async () => {
       await dbTestHooks.beforeQueuedTransaction?.('clearWalk');
       const db = await openDatabase();
       await legacyMigrator.ensureMigrated(db);
@@ -971,7 +762,7 @@ class WalkStoreImpl implements WalkStore {
   }
 
   saveRecentExport(entry: Omit<RecentExport, 'exportedAt'>): Promise<void> {
-    return this.enqueue('saveRecentExport', async () => {
+    return this.queue.enqueue(async () => {
       await dbTestHooks.beforeQueuedTransaction?.('saveRecentExport');
       const db = await openDatabase();
       await legacyMigrator.ensureMigrated(db);
@@ -1003,7 +794,7 @@ class WalkStoreImpl implements WalkStore {
         await tx.done.catch(() => undefined);
         throw error;
       }
-    }, false);
+    }, { retryOnFailure: false });
   }
 
   async getExportEdit(): Promise<ExportEdit | undefined> {
@@ -1012,7 +803,7 @@ class WalkStoreImpl implements WalkStore {
   }
 
   beginExportEdit(id: string, position: Omit<ExportEdit, 'previous'>): Promise<HydrationResult> {
-    return this.enqueue('beginExportEdit', async () => {
+    return this.queue.enqueue(async () => {
       await dbTestHooks.beforeQueuedTransaction?.('beginExportEdit');
       const db = await openDatabase();
       await legacyMigrator.ensureMigrated(db);
@@ -1072,15 +863,20 @@ class WalkStoreImpl implements WalkStore {
         await tx.done.catch(() => undefined);
         throw error;
       }
-    }, false);
+    }, { retryOnFailure: false });
   }
 
   finishExportEdit(artifact?: ExportArtifact): Promise<HydrationResult> {
-    return this.enqueue('finishExportEdit', () => this.finishEditTransaction(artifact), false);
+    return this.queue.enqueue(() => this.finishEditTransaction(artifact), {
+      retryOnFailure: false,
+    });
   }
 
   discardExportEdit(): Promise<HydrationResult> {
-    return this.enqueue('discardExportEdit', () => this.finishEditTransaction(undefined), false, true);
+    return this.queue.enqueue(() => this.finishEditTransaction(undefined), {
+      retryOnFailure: false,
+      abandonPending: true,
+    });
   }
 
   private async finishEditTransaction(artifact?: ExportArtifact): Promise<HydrationResult> {
@@ -1172,7 +968,7 @@ class WalkStoreImpl implements WalkStore {
   }
 
   switchWalk({ current, draftId, replaceDraftId }: SwitchWalkOptions): Promise<HydrationResult> {
-    return this.enqueue('switchWalk', async () => {
+    return this.queue.enqueue(async () => {
       await dbTestHooks.beforeQueuedTransaction?.('switchWalk');
       const db = await openDatabase();
       await legacyMigrator.ensureMigrated(db);
@@ -1242,11 +1038,11 @@ class WalkStoreImpl implements WalkStore {
         await tx.done.catch(() => undefined);
         throw err;
       }
-    }, false);
+    }, { retryOnFailure: false });
   }
 
   restoreWalk(walk: Walk, photos: WalkPhoto[]): Promise<HydrationResult> {
-    return this.enqueue('restoreWalk', async () => {
+    return this.queue.enqueue(async () => {
       await dbTestHooks.beforeQueuedTransaction?.('restoreWalk');
       const db = await openDatabase();
       await legacyMigrator.ensureMigrated(db);
@@ -1291,56 +1087,15 @@ class WalkStoreImpl implements WalkStore {
         walk: restoredWalk,
         photos: ordered,
       };
-    }, false);
+    }, { retryOnFailure: false });
   }
 
   subscribeSaveState(listener: (state: SaveState, error?: StorageError) => void): () => void {
-    this.listeners.add(listener);
-    this.emitCurrent(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
+    return this.queue.subscribe(listener);
   }
 
-  async retryPendingSaves(): Promise<void> {
-    if (!this.blockedJob) {
-      if (this.pending.length === 0 && !this.running) {
-        this.emit('saved');
-      }
-      return;
-    }
-    const job = this.blockedJob;
-    this.blockedJob = null;
-    this.emit('unsaved');
-    this.running = true;
-    try {
-      const result = await job.run();
-      resolveWaiters(job, result);
-      while (this.pending.length > 0) {
-        const next = this.pending.shift()!;
-        try {
-          const nextResult = await next.run();
-          resolveWaiters(next, nextResult);
-        } catch (err) {
-          const storageErr = toStorageError(err);
-          if (!next.retryOnFailure || storageErr.precondition) {
-            rejectWaiters(next, storageErr);
-            continue;
-          }
-          this.blockQueue(next, storageErr);
-          return;
-        }
-      }
-      this.emit('saved');
-    } catch (err) {
-      const storageErr = toStorageError(err);
-      this.blockQueue(job, storageErr);
-    } finally {
-      this.running = false;
-      if (!this.blockedJob && this.pending.length > 0) {
-        void this.pump();
-      }
-    }
+  retryPendingSaves(): Promise<void> {
+    return this.queue.retryPending();
   }
 
   private async readCurrentWalk(db: IDBPDatabase<PunchLensDbSchema>): Promise<Walk | undefined> {

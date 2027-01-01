@@ -1200,4 +1200,94 @@ describe('v4 photoBlobs separation, coalescing, GC, and migration (issue #3)', (
       expect(hydrated.photos[0]!.marks).toEqual(marks);
     }
   });
+
+  it('coalesces updateNote, updateMarks, and reorderPhotos symmetrically across non-structural ops without crossing appendPhoto or removePhoto', async () => {
+    const { store } = await setupWalk('SYM-1');
+    await store.appendPhoto(makePhotoInput({ id: 'a' }));
+    await store.appendPhoto(makePhotoInput({ id: 'b' }));
+
+    const mark1 = [{ id: 'm1', kind: 'text' as const, x: 0.2, y: 0.2, text: 'one', color: 'red' as const }];
+    const mark2 = [{ id: 'm2', kind: 'text' as const, x: 0.4, y: 0.4, text: 'two', color: 'yellow' as const }];
+    const mark3 = [{ id: 'm3', kind: 'text' as const, x: 0.6, y: 0.6, text: 'three', color: 'white' as const }];
+
+    const counts: Record<string, number> = {};
+    let holdGate = deferred<void>();
+    let holdOp: string | null = 'hold-1';
+    setDbTestHooks({
+      beforeQueuedTransaction: async (op) => {
+        counts[op] = (counts[op] ?? 0) + 1;
+        if (op === 'updateJobId' && holdOp) {
+          holdOp = null;
+          await holdGate.promise;
+        }
+      },
+    });
+
+    // Non-structural symmetry: updateNote and updateMarks coalesce across
+    // reorderPhotos; reorderPhotos coalesces across updateNote, updateMarks,
+    // and updateJobId.
+    const hold1 = store.updateJobId('HOLD-1');
+    await Promise.resolve();
+    const symPromises = [
+      store.updateNote('a', 'note-1'),
+      store.updateMarks('a', mark1),
+      store.reorderPhotos(['b', 'a']),
+      store.updateNote('a', 'note-2'),
+      store.updateMarks('a', mark2),
+      store.updateJobId('SYM-2'),
+      store.reorderPhotos(['a', 'b']),
+    ];
+    holdGate.resolve();
+    await Promise.all([hold1, ...symPromises]);
+
+    expect(counts.updateNote).toBe(1);
+    expect(counts.updateMarks).toBe(1);
+    expect(counts.reorderPhotos).toBe(1);
+    expect(counts.updateJobId).toBe(2);
+
+    let hydrated = await createWalkStore().hydrate();
+    expect(hydrated.status).toBe('ok');
+    if (hydrated.status === 'ok') {
+      expect(hydrated.walk.jobId).toBe('SYM-2');
+      expect(hydrated.photos.map((p) => p.id)).toEqual(['a', 'b']);
+      expect(hydrated.photos[0]!.note).toBe('note-2');
+      expect(hydrated.photos[0]!.marks).toEqual(mark2);
+    }
+
+    // Structural barriers: none coalesce across appendPhoto or removePhoto.
+    for (const key of Object.keys(counts)) delete counts[key];
+    holdGate = deferred<void>();
+    holdOp = 'hold-2';
+    const hold2 = store.updateJobId('HOLD-2');
+    await Promise.resolve();
+    const barrierPromises = [
+      store.updateNote('a', 'before-append'),
+      store.updateMarks('a', mark1),
+      store.reorderPhotos(['b', 'a']),
+      store.appendPhoto(makePhotoInput({ id: 'c' })),
+      store.updateNote('a', 'after-append'),
+      store.updateMarks('a', mark2),
+      store.reorderPhotos(['c', 'b', 'a']),
+      store.removePhoto('c'),
+      store.updateNote('a', 'after-remove'),
+      store.updateMarks('a', mark3),
+      store.reorderPhotos(['b', 'a']),
+    ];
+    holdGate.resolve();
+    await Promise.all([hold2, ...barrierPromises]);
+
+    expect(counts.updateNote).toBe(3);
+    expect(counts.updateMarks).toBe(3);
+    expect(counts.reorderPhotos).toBe(3);
+    expect(counts.appendPhoto).toBe(1);
+    expect(counts.removePhoto).toBe(1);
+
+    hydrated = await createWalkStore().hydrate();
+    expect(hydrated.status).toBe('ok');
+    if (hydrated.status === 'ok') {
+      expect(hydrated.photos.map((p) => p.id)).toEqual(['b', 'a']);
+      expect(hydrated.photos.find((p) => p.id === 'a')?.note).toBe('after-remove');
+      expect(hydrated.photos.find((p) => p.id === 'a')?.marks).toEqual(mark3);
+    }
+  });
 });
