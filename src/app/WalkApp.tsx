@@ -9,7 +9,6 @@ import {
   type SwitchWalkOptions,
   type WalkStore,
 } from '../lib/db';
-import { PdfExportError, type ExportSnapshot } from '../lib/pdf';
 import { CaptureControls } from '../components/CaptureControls';
 import { CapacityIndicator } from '../components/CapacityIndicator';
 import { ExportControls } from '../components/ExportControls';
@@ -37,55 +36,18 @@ import {
 import type { AppDeps } from './deps';
 import { useNoteBuffer } from './useNoteBuffer';
 import { usePhotoImports } from './usePhotoImports';
-
-type PostExportState = {
-  savedToRecent: boolean;
-  shared: boolean;
-  downloaded: boolean;
-};
+import {
+  useWalkExport,
+  walkMatchesRecentExport,
+  type ExportArtifactSnapshot,
+} from './useWalkExport';
 
 type ClearedWalkSnapshot = {
   walk: Walk;
   photos: WalkPhoto[];
   failedImports: FailedImport[];
-  exportBytes: Uint8Array | null;
-  exportFilename: string | null;
-  exportWarnings: string[];
-  postExport: PostExportState;
+  exportArtifact: ExportArtifactSnapshot;
 };
-
-function marksEqual(a?: PhotoMark[], b?: PhotoMark[]): boolean {
-  const listA = a ?? [];
-  const listB = b ?? [];
-  if (listA.length !== listB.length) return false;
-  return listA.every((mA, i) => {
-    const mB = listB[i]!;
-    if (mA.id !== mB.id || mA.kind !== mB.kind || mA.color !== mB.color) return false;
-    if (mA.kind === 'line' || mA.kind === 'arrow') {
-      return mB.kind === mA.kind && mA.x1 === mB.x1 && mA.y1 === mB.y1 && mA.x2 === mB.x2 && mA.y2 === mB.y2;
-    }
-    if (mA.kind === 'circle') {
-      return mB.kind === 'circle' && mA.cx === mB.cx && mA.cy === mB.cy && mA.rx === mB.rx && mA.ry === mB.ry;
-    }
-    return mB.kind === 'text' && mA.x === mB.x && mA.y === mB.y && mA.text === mB.text;
-  });
-}
-
-function walkMatchesRecentExport(walk: Walk, photos: WalkPhoto[], entry: RecentExport): boolean {
-  if (entry.walk.id !== walk.id || entry.walk.jobId !== walk.jobId || entry.photos.length !== photos.length) {
-    return false;
-  }
-  const currentSorted = [...photos].sort((a, b) => a.order - b.order);
-  const exportedSorted = [...entry.photos].sort((a, b) => a.order - b.order);
-  return currentSorted.every((cur, i) => {
-    const exp = exportedSorted[i]!;
-    return cur.id === exp.id && cur.order === exp.order && cur.note === exp.note && marksEqual(cur.marks, exp.marks);
-  });
-}
-
-async function blobToArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
-  return blob.arrayBuffer();
-}
 
 type WalkAppProps = {
   deps: AppDeps;
@@ -97,7 +59,6 @@ export function WalkApp({ deps }: WalkAppProps) {
   const cameraRef = useRef<HTMLInputElement>(null);
   const libraryRef = useRef<HTMLInputElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const exportInFlightRef = useRef(false);
 
   const scrollWalkTo = useCallback((top: number) => {
     const el = scrollContainerRef.current;
@@ -131,20 +92,8 @@ export function WalkApp({ deps }: WalkAppProps) {
   const [markingPhotoId, setMarkingPhotoId] = useState<string | null>(null);
   const restorePositionRef = useRef<ExportEdit | undefined>(undefined);
   const draftRequestRef = useRef(0);
-  const [exporting, setExporting] = useState(false);
-  const [exportProgress, setExportProgress] = useState<{
-    photosDone: number;
-    totalPhotos: number;
-  } | null>(null);
-  const [exportError, setExportError] = useState<string | null>(null);
-  const [exportWarnings, setExportWarnings] = useState<string[]>([]);
-  const [exportBytes, setExportBytes] = useState<Uint8Array | null>(null);
-  const [exportFilename, setExportFilename] = useState<string | null>(null);
-  const [isRecoveryExport, setIsRecoveryExport] = useState(false);
-  const [postExport, setPostExport] = useState<PostExportState | null>(null);
   const [clearedUndo, setClearedUndo] = useState<ClearedWalkSnapshot | null>(null);
   const [undoError, setUndoError] = useState<string | null>(null);
-  const exportObjectUrlRef = useRef<string | null>(null);
 
   const getStore = useCallback(() => storeRef.current, []);
   const getSaveState = useCallback(() => saveStateRef.current, []);
@@ -162,11 +111,17 @@ export function WalkApp({ deps }: WalkAppProps) {
     onRevertNote: revertNote,
   });
 
+  const walkExport = useWalkExport({
+    getStore,
+    renderWalkPdf: deps.renderWalkPdf,
+  });
+  const { clearPostExport, markHydratedExported, resetArtifact } = walkExport;
+
   const markWalkEdited = useCallback(() => {
-    setPostExport(null);
+    clearPostExport();
     setClearedUndo(null);
     setUndoError(null);
-  }, []);
+  }, [clearPostExport]);
 
   const ensureWalk = useCallback(async (): Promise<Walk> => {
     const s = storeRef.current!;
@@ -223,9 +178,7 @@ export function WalkApp({ deps }: WalkAppProps) {
             const matchedExport = Boolean(
               recent && walkMatchesRecentExport(hydration.walk, hydration.photos, recent),
             );
-            setPostExport(
-              matchedExport ? { savedToRecent: true, shared: false, downloaded: false } : null,
-            );
+            markHydratedExported(matchedExport);
           }
         }
         unsub = nextStore.subscribeSaveState((state, err) => {
@@ -257,10 +210,9 @@ export function WalkApp({ deps }: WalkAppProps) {
       cancelled = true;
       unsub?.();
       storeCleanupRef.current = initialization.then(() => nextStore.releaseWriterLock());
-      if (exportObjectUrlRef.current) URL.revokeObjectURL(exportObjectUrlRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- mount once per store instance
-  }, [deps]);
+  }, [deps, markHydratedExported]);
 
   useLayoutEffect(() => {
     const position = restorePositionRef.current;
@@ -280,6 +232,7 @@ export function WalkApp({ deps }: WalkAppProps) {
 
   const committedCount = photos.length;
   const { inFlightCount, failedImports } = photoImports;
+  const { exporting, isRecoveryExport, postExport } = walkExport;
   const additionsBlocked =
     readOnly ||
     saveState === 'save-failed' ||
@@ -508,19 +461,6 @@ export function WalkApp({ deps }: WalkAppProps) {
     }
   };
 
-  const resetExportArtifact = () => {
-    if (exportObjectUrlRef.current) {
-      URL.revokeObjectURL(exportObjectUrlRef.current);
-      exportObjectUrlRef.current = null;
-    }
-    setExportBytes(null);
-    setExportFilename(null);
-    setExportError(null);
-    setExportProgress(null);
-    setExportWarnings([]);
-    setIsRecoveryExport(false);
-  };
-
   const showWalk = (next: HydrationResult, unstartedJobId = '', failures: FailedImport[] = []) => {
     noteBuffer.clearAll();
     setWalk(next.status === 'ok' ? next.walk : null);
@@ -574,7 +514,7 @@ export function WalkApp({ deps }: WalkAppProps) {
       photoImports.suspendFailures();
       setExportEdit({ ...position, previous: { filename: entry.filename, pdf: entry.pdf } });
       showWalk(next);
-      resetExportArtifact();
+      resetArtifact();
       setRecentExports([]);
       setRecentPrompt(null);
       scrollWalkTo(0);
@@ -598,7 +538,7 @@ export function WalkApp({ deps }: WalkAppProps) {
         ? await storeRef.current!.discardExportEdit()
         : await storeRef.current!.finishExportEdit();
       restoreWalk(next, exportEdit);
-      resetExportArtifact();
+      resetArtifact();
       setRecentPrompt(null);
     } catch {
       setRecentError('Could not return to the interrupted walk. Try again.');
@@ -607,83 +547,21 @@ export function WalkApp({ deps }: WalkAppProps) {
     }
   };
 
-  const runExport = async (recovery = false) => {
-    if (!walk || photos.length === 0 || exportInFlightRef.current) return;
-    exportInFlightRef.current = true;
-    setExporting(true);
-    resetExportArtifact();
-    setIsRecoveryExport(recovery);
-
-    try {
-      const snapshotPhotos = [...photos]
-        .sort((a, b) => a.order - b.order)
-        .map((p) => ({
-          ...p,
-          note: noteBuffer.getPendingNote(p.id) ?? p.note,
-        }));
-      if (!recovery) {
-        await noteBuffer.flushAll();
-      }
-      const snapshot: ExportSnapshot = {
-        jobId: jobIdInput,
-        walkCreatedAt: walk.createdAt,
-        photos: await Promise.all(
-          snapshotPhotos.map(async (p) => ({
-            order: p.order + 1,
-            jpegBytes: await blobToArrayBuffer(p.blob),
-            width: p.width,
-            height: p.height,
-            note: p.note,
-            ...(p.marks && p.marks.length > 0 ? { marks: p.marks } : {}),
-          })),
-        ),
-      };
-
-      const result = await deps.renderWalkPdf(snapshot, (info) => setExportProgress(info));
-      const warnings = [...(result.warnings ?? [])];
-      const artifact = {
-        filename: result.filename,
-        pdf: new Blob([new Uint8Array(result.bytes)], { type: 'application/pdf' }),
-      };
-      let savedToRecent = false;
-      if (exportEdit && !recovery) {
-        try {
-          const next = await storeRef.current!.finishExportEdit(artifact);
-          restoreWalk(next, exportEdit);
-        } catch {
-          // Storage refused the replacement (e.g. quota): keep the edit
-          // session and the previous entry intact, but still expose the
-          // rendered PDF so the user can keep a copy outside the app.
-          warnings.push('Could not save the corrected export to Recent exports. Download it to keep a copy.');
-        }
-      } else if (!recovery) {
-        try {
-          await storeRef.current!.saveRecentExport({
-            ...artifact,
-            walk: { ...walk, jobId: jobIdInput },
-            photos: snapshotPhotos,
-          });
-          savedToRecent = true;
-        } catch {
-          warnings.push('Could not save this PDF to Recent exports. Download it to keep a copy.');
-        }
-      }
-      setExportBytes(result.bytes);
-      setExportFilename(result.filename);
-      setExportWarnings(warnings);
-      if (!exportEdit && !recovery) {
-        setPostExport({ savedToRecent, shared: false, downloaded: false });
+  const runExport = (recovery = false) =>
+    walkExport.runExport({
+      walk,
+      photos,
+      jobIdInput,
+      exportEdit,
+      recovery,
+      getPendingNote: noteBuffer.getPendingNote,
+      flushPendingNotes: noteBuffer.flushAll,
+      onEditFinished: restoreWalk,
+      onPostExportSuccess: () => {
         setClearedUndo(null);
         setUndoError(null);
-      }
-    } catch (err) {
-      if (err instanceof PdfExportError && err.code === 'worker') return;
-      setExportError(err instanceof Error ? err.message : 'Export failed');
-    } finally {
-      exportInFlightRef.current = false;
-      setExporting(false);
-    }
-  };
+      },
+    });
 
   const requestExport = () => {
     if (exportEdit) {
@@ -694,40 +572,6 @@ export function WalkApp({ deps }: WalkAppProps) {
     }
     scrollWalkTo(0);
     void runExport();
-  };
-
-  const handleShare = async () => {
-    if (!exportBytes || !exportFilename) return;
-    const file = new File([new Uint8Array(exportBytes)], exportFilename, {
-      type: 'application/pdf',
-    });
-    try {
-      if (navigator.canShare?.({ files: [file] })) {
-        await navigator.share({ files: [file] });
-        setPostExport((prev) => (prev ? { ...prev, shared: true } : prev));
-      } else {
-        throw new Error('share unavailable');
-      }
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        return;
-      }
-      handleDownload();
-    }
-  };
-
-  const handleDownload = () => {
-    if (!exportBytes || !exportFilename) return;
-    if (exportObjectUrlRef.current) URL.revokeObjectURL(exportObjectUrlRef.current);
-    const url = URL.createObjectURL(
-      new Blob([new Uint8Array(exportBytes)], { type: 'application/pdf' }),
-    );
-    exportObjectUrlRef.current = url;
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = exportFilename;
-    a.click();
-    setPostExport((prev) => (prev ? { ...prev, downloaded: true } : prev));
   };
 
   const dismissWalkPrompt = () => {
@@ -772,7 +616,7 @@ export function WalkApp({ deps }: WalkAppProps) {
       }
       const next = await store.switchWalk(options);
       showWalk(next);
-      resetExportArtifact();
+      resetArtifact();
       dismissWalkPrompt();
       scrollWalkTo(0);
       return true;
@@ -788,7 +632,8 @@ export function WalkApp({ deps }: WalkAppProps) {
   const canInstantClear = exportedToRecent && failedImports.length === 0;
 
   const handleQuickClear = async () => {
-    if (!walk || walkSwitchLocked || !postExport) return;
+    const exportArtifact = walkExport.captureSnapshot();
+    if (!walk || walkSwitchLocked || !exportArtifact) return;
     if (!canInstantClear) {
       setWalkPrompt({ kind: 'new' });
       return;
@@ -797,10 +642,7 @@ export function WalkApp({ deps }: WalkAppProps) {
       walk: { ...walk, jobId: jobIdInput },
       photos: photos.map((p) => ({ ...p })),
       failedImports: [...failedImports],
-      exportBytes,
-      exportFilename,
-      exportWarnings: [...exportWarnings],
-      postExport: { ...postExport },
+      exportArtifact,
     };
     const cleared = await switchWalk({ current: 'discard' });
     if (cleared) {
@@ -820,10 +662,7 @@ export function WalkApp({ deps }: WalkAppProps) {
     try {
       const restored = await store.restoreWalk(snapshot.walk, snapshot.photos);
       showWalk(restored, '', snapshot.failedImports);
-      setPostExport(snapshot.postExport);
-      setExportBytes(snapshot.exportBytes);
-      setExportFilename(snapshot.exportFilename);
-      setExportWarnings(snapshot.exportWarnings);
+      walkExport.restoreSnapshot(snapshot.exportArtifact);
       scrollWalkTo(0);
     } catch {
       setUndoError('Could not restore the cleared walk. Your PDF is still in Recent exports.');
@@ -1001,18 +840,18 @@ export function WalkApp({ deps }: WalkAppProps) {
           ) : null}
           <ExportControls
             exporting={exporting}
-            exportProgress={exportProgress}
-            exportError={exportError}
-            exportReady={exportFilename ? { filename: exportFilename } : null}
-            exportWarnings={exportWarnings}
+            exportProgress={walkExport.exportProgress}
+            exportError={walkExport.exportError}
+            exportReady={walkExport.exportFilename ? { filename: walkExport.exportFilename } : null}
+            exportWarnings={walkExport.exportWarnings}
             exportShared={postExport?.shared}
             exportDownloaded={postExport?.downloaded}
             savedToRecent={isRecoveryExport ? false : postExport ? exportedToRecent : undefined}
             canQuickClear={Boolean(walk && postExport && !isRecoveryExport && !exportEdit && !walkSwitchLocked)}
             clearing={switchingWalk}
-            onShare={handleShare}
-            onDownload={handleDownload}
-            onDismissExport={resetExportArtifact}
+            onShare={walkExport.share}
+            onDownload={walkExport.download}
+            onDismissExport={resetArtifact}
             onRetryExport={() => isRecoveryExport ? void runExport(true) : requestExport()}
             onQuickClear={() => void handleQuickClear()}
           />
@@ -1090,7 +929,7 @@ export function WalkApp({ deps }: WalkAppProps) {
           canEdit={!writeBusy && !exportEdit}
           onEdit={(id) => void beginExportEdit(id)}
           onReplace={(downloadPrevious) => {
-            if (!exportEdit || writeBusy || exportInFlightRef.current) return;
+            if (!exportEdit || writeBusy || walkExport.isInFlight()) return;
             if (downloadPrevious) openExport(exportEdit.previous, true);
             setRecentPrompt(null);
             scrollWalkTo(0);
