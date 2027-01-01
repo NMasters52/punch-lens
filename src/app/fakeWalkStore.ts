@@ -220,6 +220,8 @@ export function createFakeWalkStore(options: FakeWalkStoreOptions = {}): FakeWal
 
     listRecentExports: async () => [...recentExports.values()].reverse(),
 
+    hasWalkHistory: async () => drafts.size > 0 || recentExports.size > 0,
+
     getRecentExport: async (walkId) => recentExports.get(walkId),
 
     saveRecentExport: async (entry) => {

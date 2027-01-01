@@ -9,6 +9,7 @@ import {
   type SwitchWalkOptions,
   type WalkStore,
 } from '../lib/db';
+import { isOnboardingDismissed, setOnboardingDismissed } from '../lib/onboarding';
 import { CaptureControls } from '../components/CaptureControls';
 import { CapacityIndicator } from '../components/CapacityIndicator';
 import { ExportControls } from '../components/ExportControls';
@@ -16,12 +17,14 @@ import {
   FailedImportList,
   type FailedImport,
 } from '../components/FailedImportList';
+import { GettingStartedCard } from '../components/GettingStartedCard';
 import { JobIdField } from '../components/JobIdField';
 import { PauseResumeControls } from '../components/PauseResumeControls';
 import { PhotoMarkupDialog } from '../components/PhotoMarkupDialog';
 import { PhotoQueue } from '../components/PhotoQueue';
 import { RecentExportsDialog, openExport } from '../components/RecentExportsDialog';
 import { ReadOnlyBanner } from '../components/ReadOnlyBanner';
+import { SampleWalkBanner, SampleWalkBar } from '../components/SampleWalkBanner';
 import { SaveStatusBanner } from '../components/SaveStatusBanner';
 import { ThemeToggle } from '../components/ThemeToggle';
 import { WalkSwitchDialog, type WalkPrompt } from '../components/WalkSwitchDialog';
@@ -36,6 +39,7 @@ import {
 import type { AppDeps } from './deps';
 import { useNoteBuffer } from './useNoteBuffer';
 import { usePhotoImports } from './usePhotoImports';
+import { useSampleWalk } from './useSampleWalk';
 import {
   useWalkExport,
   walkMatchesRecentExport,
@@ -76,6 +80,8 @@ export function WalkApp({ deps }: WalkAppProps) {
     el.scrollTop = top;
   }, []);
 
+  const scrollWalkToTop = useCallback(() => scrollWalkTo(0), [scrollWalkTo]);
+
   const [hydrating, setHydrating] = useState(true);
   const [upgradeBlocked, setUpgradeBlocked] = useState(false);
   const [readOnly, setReadOnly] = useState(false);
@@ -98,6 +104,8 @@ export function WalkApp({ deps }: WalkAppProps) {
   const [exportEdit, setExportEdit] = useState<ExportEdit>();
   const [clearedUndo, setClearedUndo] = useState<ClearedWalkSnapshot | null>(null);
   const [undoError, setUndoError] = useState<string | null>(null);
+  const [showGettingStarted, setShowGettingStarted] = useState(false);
+  const [onboardingExplicit, setOnboardingExplicit] = useState(false);
 
   const getStore = useCallback(() => storeRef.current, []);
   const getSaveState = useCallback(() => saveStateRef.current, []);
@@ -121,6 +129,14 @@ export function WalkApp({ deps }: WalkAppProps) {
   });
   const { clearPostExport, markHydratedExported, resetArtifact } = walkExport;
 
+  const sampleWalk = useSampleWalk({
+    normalizeImageFile: deps.normalizeImageFile,
+    renderWalkPdf: deps.renderWalkPdf,
+    isExternalExportInFlight: walkExport.isInFlight,
+    onScrollTop: scrollWalkToTop,
+  });
+  const { inSampleMode, session: sampleSession, busy: sampleBusy, exportState: sampleExport } = sampleWalk;
+
   const markWalkEdited = useCallback(() => {
     clearPostExport();
     setClearedUndo(null);
@@ -132,8 +148,11 @@ export function WalkApp({ deps }: WalkAppProps) {
     if (walk) return walk;
     const created = await s.createWalk(jobIdInput);
     setWalk(created);
+    if (!onboardingExplicit) {
+      setShowGettingStarted(false);
+    }
     return created;
-  }, [walk, jobIdInput]);
+  }, [walk, jobIdInput, onboardingExplicit]);
 
   const photoImports = usePhotoImports({
     getStore,
@@ -170,6 +189,13 @@ export function WalkApp({ deps }: WalkAppProps) {
         ]);
         if (cancelled) return;
         setExportEdit(edit);
+        if (!isOnboardingDismissed() && hydration.status !== 'ok' && !edit) {
+          const hasHistory = await nextStore.hasWalkHistory().catch(() => false);
+          if (cancelled) return;
+          if (!hasHistory) {
+            setShowGettingStarted(true);
+          }
+        }
         if (hydration.status === 'ok') {
           setWalk(hydration.walk);
           setPhotos(hydration.photos);
@@ -379,12 +405,21 @@ export function WalkApp({ deps }: WalkAppProps) {
   };
 
   const handleOpenMarkup = (photoId: string) => {
+    if (inSampleMode) {
+      if (sampleBusy || markingPhotoId !== null) return;
+      setModal({ kind: 'markup', photoId });
+      return;
+    }
     if (readOnly || mutationsLocked) return;
     setModal({ kind: 'markup', photoId });
   };
 
   const handleSaveMarks = (photoId: string, nextMarks: PhotoMark[]) => {
     setModal(null);
+    if (inSampleMode) {
+      sampleWalk.saveMarks(photoId, nextMarks);
+      return;
+    }
     if (readOnly || !storeRef.current) return;
     markWalkEdited();
     const previousMarks = photos.find((p) => p.id === photoId)?.marks;
@@ -470,6 +505,9 @@ export function WalkApp({ deps }: WalkAppProps) {
     setWalk(next.status === 'ok' ? next.walk : null);
     setPhotos(next.status === 'ok' ? next.photos : []);
     setJobIdInput(next.status === 'ok' ? next.walk.jobId : unstartedJobId);
+    if (next.status === 'ok' && !onboardingExplicit) {
+      setShowGettingStarted(false);
+    }
     photoImports.reset(failures);
     markWalkEdited();
   };
@@ -551,6 +589,48 @@ export function WalkApp({ deps }: WalkAppProps) {
     }
   };
 
+  const handleCloseGettingStarted = () => {
+    setShowGettingStarted(false);
+    setOnboardingExplicit(false);
+  };
+
+  const handleDismissGettingStarted = () => {
+    setOnboardingDismissed(true);
+    handleCloseGettingStarted();
+  };
+
+  const handleToggleHelp = () => {
+    if (showGettingStarted) {
+      setShowGettingStarted(false);
+      setOnboardingExplicit(false);
+      return;
+    }
+    setShowGettingStarted(true);
+    setOnboardingExplicit(true);
+    scrollWalkTo(0);
+  };
+
+  const enterSampleWalk = () => {
+    if (exporting || switchingWalk || recentBusy || sampleBusy) return;
+    void noteBuffer.flushAll();
+    setShowGettingStarted(false);
+    setOnboardingExplicit(false);
+    setModal(null);
+    sampleWalk.enter();
+  };
+
+  const exitSampleWalk = () => {
+    if (sampleWalk.exit()) {
+      setModal(null);
+    }
+  };
+
+  const resetSampleWalk = () => {
+    if (sampleWalk.reset()) {
+      setModal(null);
+    }
+  };
+
   const runExport = (recovery = false) =>
     walkExport.runExport({
       walk,
@@ -568,6 +648,10 @@ export function WalkApp({ deps }: WalkAppProps) {
     });
 
   const requestExport = () => {
+    if (inSampleMode) {
+      void sampleWalk.runExport();
+      return;
+    }
     if (exportEdit) {
       void noteBuffer.flushAll();
       setRecentError(null);
@@ -712,13 +796,38 @@ export function WalkApp({ deps }: WalkAppProps) {
       ? 'unsaved'
       : saveState;
 
+  const activePhotos = sampleSession ? sampleSession.photos : photos;
+  const exportButtonDisabled = sampleSession
+    ? sampleBusy || sampleSession.photos.length === 0 || markingPhotoId !== null
+    : readOnly || exportLocked || photos.length === 0 || mutationsLocked || (!!exportEdit && writeBusy);
+  const sampleAdditionsDisabled =
+    Boolean(sampleSession) &&
+    (sampleExport.exporting ||
+      markingPhotoId !== null ||
+      (sampleSession?.photos.length ?? 0) + sampleWalk.inFlightCount >= MAX_PHOTOS);
+  const sampleCaptureDisabledReason =
+    sampleSession && sampleSession.photos.length + sampleWalk.inFlightCount >= MAX_PHOTOS
+      ? `At the ${MAX_PHOTOS}-photo limit. Remove a photo to free a space.`
+      : undefined;
+  const exportButtonLabel = inSampleMode
+    ? (sampleExport.exporting ? 'Generating PDF…' : 'Export PDF')
+    : exporting
+      ? 'Generating PDF…'
+      : exportEdit
+        ? 'Export Edited PDF'
+        : isRecoveryExport
+          ? 'Recovery export PDF'
+          : 'Export PDF';
+
   return (
     <main className="walk-page mx-auto flex h-dvh max-w-2xl flex-col overflow-hidden border-x bg-surface">
-      <div className="shrink-0 border-b border-border bg-surface px-4 pt-[max(.75rem,env(safe-area-inset-top))] sm:px-6">
-        <header className="flex items-center justify-between gap-1 pb-2">
-          <div>
+      <div className="shrink-0 border-b border-border bg-surface">
+        <header className="flex items-center justify-between gap-1 px-4 pt-[max(.75rem,env(safe-area-inset-top))] pb-2 sm:px-6">
+          <div className="min-w-0">
             <h1 className="text-xl font-bold tracking-tight">Punch Lens</h1>
-            {effectiveSaveState !== 'save-failed' ? (
+            {inSampleMode ? (
+              <p className="text-xs text-muted">Sample walk · Not saved</p>
+            ) : effectiveSaveState !== 'save-failed' ? (
               <SaveStatusBanner
                 saveState={effectiveSaveState}
                 exported={exportedToRecent}
@@ -729,51 +838,309 @@ export function WalkApp({ deps }: WalkAppProps) {
               />
             ) : null}
           </div>
-          <nav aria-label="Walk actions" className="walk-toolbar flex items-center gap-1 text-sm">
+          <nav aria-label="Walk actions" className="walk-toolbar flex shrink-0 items-center gap-1 text-sm">
             <button
               type="button"
-              disabled={readOnly || exportLocked || photos.length === 0 || mutationsLocked || (!!exportEdit && writeBusy)}
+              disabled={exportButtonDisabled}
               onClick={requestExport}
             >
-              {exporting ? 'Generating PDF…' : exportEdit ? 'Export Edited PDF' : isRecoveryExport ? 'Recovery export PDF' : 'Export PDF'}
+              {exportButtonLabel}
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleHelp}
+              aria-label="Help and getting started"
+              aria-expanded={showGettingStarted}
+              title="Help and getting started"
+              className={`walk-icon-button inline-flex min-h-11 min-w-11 items-center justify-center rounded-md text-foreground hover:bg-background focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground ${
+                showGettingStarted ? 'bg-background ring-1 ring-foreground/40' : ''
+              }`}
+            >
+              <svg
+                aria-hidden="true"
+                width="20"
+                height="20"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.9"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <circle cx="12" cy="12" r="9.5" />
+                <path d="M9.5 9.25a2.5 2.5 0 0 1 4.88.8c0 1.65-2.38 2.15-2.38 3.45" />
+                <circle cx="12" cy="17" r=".75" fill="currentColor" stroke="none" />
+              </svg>
             </button>
             <Actions>
-              <button
-                type="button"
-                disabled={exportEdit ? cancelEditLocked || mutationsLocked : !hasCurrentWork || walkSwitchLocked}
-                onClick={() => {
-                  if (exportEdit) {
-                    setRecentError(null);
-                    setModal({ kind: 'recent', mode: 'cancel-edit' });
-                  } else if (canInstantClear) {
-                    void handleQuickClear();
-                  } else {
-                    setModal({ kind: 'walk', prompt: { kind: 'new' } });
-                  }
-                }}
-              >
-                {exportEdit ? 'Cancel edit' : canInstantClear ? 'Clear & start new' : 'New walk'}
-              </button>
-              <button
-                type="button"
-                className="disabled:opacity-50"
-                disabled={walkSwitchLocked}
-                onClick={() => {
-                  setModal({ kind: 'walk', prompt: { kind: 'drafts' } });
-                  void loadDrafts();
-                }}
-              >
-                Drafts
-              </button>
-              <button
-                type="button"
-                className="disabled:opacity-50"
-                disabled={mutationsLocked}
-                onClick={showRecentExports}
-              >
-                Recent exports
-              </button>
-              {walk && walkStatus === 'active' ? (
+              {inSampleMode ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={sampleBusy}
+                    onClick={exitSampleWalk}
+                  >
+                    {hasCurrentWork ? 'Back to my walk' : 'Exit sample'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sampleBusy || !sampleWalk.canReset}
+                    onClick={resetSampleWalk}
+                  >
+                    Reset sample
+                  </button>
+                  <ThemeToggle />
+                  <p className="border-t border-border px-3 py-2 text-xs text-muted">
+                    Sample walks are temporary and stay separate from your saved walks, drafts, and recent exports.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={exportEdit ? cancelEditLocked || mutationsLocked : !hasCurrentWork || walkSwitchLocked}
+                    onClick={() => {
+                      if (exportEdit) {
+                        setRecentError(null);
+                        setModal({ kind: 'recent', mode: 'cancel-edit' });
+                      } else if (canInstantClear) {
+                        void handleQuickClear();
+                      } else {
+                        setModal({ kind: 'walk', prompt: { kind: 'new' } });
+                      }
+                    }}
+                  >
+                    {exportEdit ? 'Cancel edit' : canInstantClear ? 'Clear & start new' : 'New walk'}
+                  </button>
+                  <button
+                    type="button"
+                    className="disabled:opacity-50"
+                    disabled={walkSwitchLocked}
+                    onClick={() => {
+                      setModal({ kind: 'walk', prompt: { kind: 'drafts' } });
+                      void loadDrafts();
+                    }}
+                  >
+                    Drafts
+                  </button>
+                  <button
+                    type="button"
+                    className="disabled:opacity-50"
+                    disabled={mutationsLocked}
+                    onClick={showRecentExports}
+                  >
+                    Recent exports
+                  </button>
+                  {walk && walkStatus === 'active' ? (
+                    <PauseResumeControls
+                      status={walkStatus}
+                      onPause={handlePause}
+                      onResume={handleResume}
+                      disabled={readOnly || mutationsLocked}
+                      busy={pauseBusy}
+                    />
+                  ) : null}
+
+                  <ThemeToggle />
+                  <p className="border-t border-border px-3 py-2 text-xs text-muted">
+                    Walks are saved only on this device. Keep exported PDFs in Files as a backup.
+                  </p>
+                </>
+              )}
+            </Actions>
+          </nav>
+        </header>
+        {inSampleMode ? (
+          <SampleWalkBar
+            canReset={sampleWalk.canReset}
+            hasRealWork={hasCurrentWork}
+            busy={sampleBusy}
+            onReset={resetSampleWalk}
+            onExit={exitSampleWalk}
+          />
+        ) : null}
+      </div>
+
+      <div
+        ref={scrollContainerRef}
+        data-testid="walk-scroll-container"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-4 py-3 sm:px-6"
+      >
+        <div className="flow-root">
+          {showGettingStarted ? (
+            <GettingStartedCard
+              inSampleMode={inSampleMode}
+              sampleDisabled={exporting || switchingWalk || recentBusy || sampleBusy}
+              onExploreSample={enterSampleWalk}
+              onDismiss={inSampleMode ? handleCloseGettingStarted : handleDismissGettingStarted}
+            />
+          ) : null}
+
+          {sampleSession ? (
+            <>
+              <ExportControls
+                variant="sample"
+                exporting={sampleExport.exporting}
+                exportProgress={sampleExport.progress}
+                exportError={sampleExport.error}
+                exportReady={sampleExport.filename ? { filename: sampleExport.filename } : null}
+                exportReadyNote="Sample export. Not added to Recent exports."
+                exportWarnings={sampleExport.warnings}
+                exportShared={sampleExport.shared}
+                exportDownloaded={sampleExport.downloaded}
+                savedToRecent={false}
+                canQuickClear={false}
+                onShare={sampleWalk.shareExport}
+                onDownload={sampleWalk.downloadExport}
+                onDismissExport={sampleWalk.resetExportArtifact}
+                onRetryExport={() => void sampleWalk.runExport()}
+              />
+
+              <SampleWalkBanner
+                checklist={sampleSession.checklist}
+                hasRealWork={hasCurrentWork}
+                busy={sampleBusy}
+                onExit={exitSampleWalk}
+              />
+
+              <JobIdField
+                value={sampleSession.walk.jobId}
+                onChange={sampleWalk.updateJobId}
+                disabled={sampleExport.exporting || markingPhotoId !== null}
+              />
+
+              <CapacityIndicator
+                committedCount={sampleSession.photos.length}
+                inFlightCount={sampleWalk.inFlightCount}
+              />
+
+              {sampleWalk.capacityMessage ? (
+                <p className="mb-3 border border-foreground px-3 py-2 text-sm" role="alert">
+                  {sampleWalk.capacityMessage}
+                </p>
+              ) : null}
+
+              <FailedImportList
+                failures={sampleWalk.failedImports}
+                onRetry={(key) => sampleWalk.retryFailedImport(key, markingPhotoId !== null)}
+                retryingKey={sampleWalk.retryingImportKey}
+              />
+
+              {sampleSession.photos.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-border bg-card px-4 py-10 text-center">
+                  <p className="font-semibold">All sample photos removed</p>
+                  <p className="mt-1 text-sm text-muted">
+                    Add a photo below or reset the sample to restore the example photos, markup, and notes.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={sampleBusy}
+                    onClick={resetSampleWalk}
+                    className="mt-4 min-h-11 rounded-md border border-foreground bg-surface px-4 py-2 text-sm font-medium text-foreground hover:bg-background disabled:opacity-50"
+                  >
+                    Reset sample
+                  </button>
+                </div>
+              ) : (
+                <PhotoQueue
+                  key={sampleSession.sessionKey}
+                  photos={sampleSession.photos}
+                  onNoteChange={sampleWalk.updateNote}
+                  onRemove={sampleWalk.removePhoto}
+                  onMark={handleOpenMarkup}
+                  onReorder={sampleWalk.reorderPhotos}
+                  disabled={sampleExport.exporting || markingPhotoId !== null}
+                  reorderDisabled={sampleBusy || markingPhotoId !== null}
+                />
+              )}
+            </>
+          ) : (
+            <>
+              {effectiveSaveState === 'save-failed' ? (
+                <SaveStatusBanner
+                  saveState={effectiveSaveState}
+                  error={saveError}
+                  onRetry={handleRetrySave}
+                  onRecoveryExport={() => runExport(true)}
+                  retrying={retrySaveBusy}
+                />
+              ) : null}
+              {exportEdit && <p className="mb-2 text-sm font-medium">Editing a recent export</p>}
+              {clearedUndo ? (
+                <div
+                  role="status"
+                  className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-foreground bg-card px-3 py-2.5"
+                >
+                  <div className="min-w-0">
+                    <p className="wrap-anywhere text-sm font-semibold">
+                      Cleared {clearedUndo.walk.jobId.trim() || 'walk'}
+                    </p>
+                    <p className="text-xs text-muted">Still saved in Recent exports.</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={switchingWalk || writeBusy || mutationsLocked}
+                      onClick={() => void handleUndoClear()}
+                      className="min-h-11 rounded-md border border-foreground px-3 py-2 text-sm font-medium focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-foreground disabled:opacity-50"
+                    >
+                      Undo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClearedUndo(null);
+                        setUndoError(null);
+                      }}
+                      className="min-h-11 px-1 text-sm text-muted underline focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-foreground"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+              {undoError ? (
+                <p className="mb-3 text-sm text-danger-foreground" role="alert">
+                  {undoError}
+                </p>
+              ) : null}
+              <ExportControls
+                exporting={exporting}
+                exportProgress={walkExport.exportProgress}
+                exportError={walkExport.exportError}
+                exportReady={walkExport.exportFilename ? { filename: walkExport.exportFilename } : null}
+                exportWarnings={walkExport.exportWarnings}
+                exportShared={postExport?.shared}
+                exportDownloaded={postExport?.downloaded}
+                savedToRecent={isRecoveryExport ? false : postExport ? exportedToRecent : undefined}
+                canQuickClear={Boolean(walk && postExport && !isRecoveryExport && !exportEdit && !walkSwitchLocked)}
+                clearing={switchingWalk}
+                onShare={walkExport.share}
+                onDownload={walkExport.download}
+                onDismissExport={resetArtifact}
+                onRetryExport={() => isRecoveryExport ? void runExport(true) : requestExport()}
+                onQuickClear={() => void handleQuickClear()}
+              />
+
+              {readOnly ? <ReadOnlyBanner /> : null}
+
+              <JobIdField value={jobIdInput} onChange={handleJobIdChange} disabled={readOnly || mutationsLocked} />
+
+              <CapacityIndicator committedCount={committedCount} inFlightCount={inFlightCount} />
+
+              {photoImports.capacityMessage ? (
+                <p className="mb-3 border border-foreground px-3 py-2 text-sm" role="alert">
+                  {photoImports.capacityMessage}
+                </p>
+              ) : null}
+
+              <FailedImportList
+                failures={failedImports}
+                onRetry={retryFailedImport}
+                retryingKey={photoImports.retryingImportKey}
+              />
+
+              {walk && walkStatus === 'paused' ? (
                 <PauseResumeControls
                   status={walkStatus}
                   onPause={handlePause}
@@ -783,126 +1150,19 @@ export function WalkApp({ deps }: WalkAppProps) {
                 />
               ) : null}
 
-              <ThemeToggle />
-              <p className="border-t border-border px-3 py-2 text-xs text-muted">
-                Walks are saved only on this device. Keep exported PDFs in Files as a backup.
-              </p>
-            </Actions>
-          </nav>
-        </header>
-      </div>
-
-      <div
-        ref={scrollContainerRef}
-        data-testid="walk-scroll-container"
-        className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-4 py-3 sm:px-6"
-      >
-        <div className="flow-root">
-          {effectiveSaveState === 'save-failed' ? (
-            <SaveStatusBanner
-              saveState={effectiveSaveState}
-              error={saveError}
-              onRetry={handleRetrySave}
-              onRecoveryExport={() => runExport(true)}
-              retrying={retrySaveBusy}
-            />
-          ) : null}
-          {exportEdit && <p className="mb-2 text-sm font-medium">Editing a recent export</p>}
-          {clearedUndo ? (
-            <div
-              role="status"
-              className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-foreground bg-card px-3 py-2.5"
-            >
-              <div className="min-w-0">
-                <p className="wrap-anywhere text-sm font-semibold">
-                  Cleared {clearedUndo.walk.jobId.trim() || 'walk'}
-                </p>
-                <p className="text-xs text-muted">Still saved in Recent exports.</p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={switchingWalk || writeBusy || mutationsLocked}
-                  onClick={() => void handleUndoClear()}
-                  className="min-h-11 rounded-md border border-foreground px-3 py-2 text-sm font-medium focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-foreground disabled:opacity-50"
-                >
-                  Undo
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setClearedUndo(null);
-                    setUndoError(null);
-                  }}
-                  className="min-h-11 px-1 text-sm text-muted underline focus:outline focus:outline-2 focus:outline-offset-2 focus:outline-foreground"
-                >
-                  Dismiss
-                </button>
-              </div>
-            </div>
-          ) : null}
-          {undoError ? (
-            <p className="mb-3 text-sm text-danger-foreground" role="alert">
-              {undoError}
-            </p>
-          ) : null}
-          <ExportControls
-            exporting={exporting}
-            exportProgress={walkExport.exportProgress}
-            exportError={walkExport.exportError}
-            exportReady={walkExport.exportFilename ? { filename: walkExport.exportFilename } : null}
-            exportWarnings={walkExport.exportWarnings}
-            exportShared={postExport?.shared}
-            exportDownloaded={postExport?.downloaded}
-            savedToRecent={isRecoveryExport ? false : postExport ? exportedToRecent : undefined}
-            canQuickClear={Boolean(walk && postExport && !isRecoveryExport && !exportEdit && !walkSwitchLocked)}
-            clearing={switchingWalk}
-            onShare={walkExport.share}
-            onDownload={walkExport.download}
-            onDismissExport={resetArtifact}
-            onRetryExport={() => isRecoveryExport ? void runExport(true) : requestExport()}
-            onQuickClear={() => void handleQuickClear()}
-          />
-
-          {readOnly ? <ReadOnlyBanner /> : null}
-
-          <JobIdField value={jobIdInput} onChange={handleJobIdChange} disabled={readOnly || mutationsLocked} />
-
-          <CapacityIndicator committedCount={committedCount} inFlightCount={inFlightCount} />
-
-          {photoImports.capacityMessage ? (
-            <p className="mb-3 border border-foreground px-3 py-2 text-sm" role="alert">
-              {photoImports.capacityMessage}
-            </p>
-          ) : null}
-
-          <FailedImportList
-            failures={failedImports}
-            onRetry={retryFailedImport}
-            retryingKey={photoImports.retryingImportKey}
-          />
-
-          {walk && walkStatus === 'paused' ? (
-            <PauseResumeControls
-              status={walkStatus}
-              onPause={handlePause}
-              onResume={handleResume}
-              disabled={readOnly || mutationsLocked}
-              busy={pauseBusy}
-            />
-          ) : null}
-
-          <PhotoQueue
-            photos={photos}
-            onNoteChange={handleNoteChange}
-            onNoteBlur={noteBuffer.blur}
-            onRemove={handleRemove}
-            onMark={handleOpenMarkup}
-            onReorder={handleReorderPhotos}
-            disabled={readOnly || mutationsLocked}
-            reorderDisabled={reorderDisabled}
-            removingIds={removingIds}
-          />
+              <PhotoQueue
+                photos={photos}
+                onNoteChange={handleNoteChange}
+                onNoteBlur={noteBuffer.blur}
+                onRemove={handleRemove}
+                onMark={handleOpenMarkup}
+                onReorder={handleReorderPhotos}
+                disabled={readOnly || mutationsLocked}
+                reorderDisabled={reorderDisabled}
+                removingIds={removingIds}
+              />
+            </>
+          )}
         </div>
       </div>
 
@@ -910,14 +1170,29 @@ export function WalkApp({ deps }: WalkAppProps) {
         cameraInputRef={cameraRef}
         libraryInputRef={libraryRef}
         scrollContainerRef={scrollContainerRef}
-        onCameraChange={handleFileSelection}
-        onLibraryChange={handleFileSelection}
-        disabled={additionsBlocked || mutationsLocked}
-        disabledReason={captureDisabledReason}
+        onCameraChange={
+          inSampleMode
+            ? (files) => sampleWalk.selectFiles(files, markingPhotoId !== null)
+            : handleFileSelection
+        }
+        onLibraryChange={
+          inSampleMode
+            ? (files) => sampleWalk.selectFiles(files, markingPhotoId !== null)
+            : handleFileSelection
+        }
+        disabled={inSampleMode ? sampleAdditionsDisabled : additionsBlocked || mutationsLocked}
+        disabledReason={inSampleMode ? sampleCaptureDisabledReason : captureDisabledReason}
+        notice={
+          inSampleMode ? (
+            <p className="text-center text-xs text-muted">
+              Sample mode · Photos added here stay temporary
+            </p>
+          ) : undefined
+        }
       />
 
       {markingPhotoId ? (() => {
-        const target = photos.find((p) => p.id === markingPhotoId);
+        const target = activePhotos.find((p) => p.id === markingPhotoId);
         if (!target) return null;
         return (
           <PhotoMarkupDialog

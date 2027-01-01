@@ -17,7 +17,7 @@ export type ExportArtifactSnapshot = {
   postExport: PostExportState;
 };
 
-function marksEqual(a?: PhotoMark[], b?: PhotoMark[]): boolean {
+export function marksEqual(a?: PhotoMark[], b?: PhotoMark[]): boolean {
   const listA = a ?? [];
   const listB = b ?? [];
   if (listA.length !== listB.length) return false;

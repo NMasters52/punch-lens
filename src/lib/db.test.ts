@@ -1290,4 +1290,29 @@ describe('v4 photoBlobs separation, coalescing, GC, and migration (issue #3)', (
       expect(hydrated.photos.find((p) => p.id === 'a')?.marks).toEqual(mark3);
     }
   });
+
+  it('hasWalkHistory reports drafts and recent exports without hydrating payloads', async () => {
+    const store = createWalkStore();
+    expect(await store.hasWalkHistory()).toBe(false);
+
+    const walk = await store.createWalk('HIST-1');
+    expect(await store.hasWalkHistory()).toBe(false);
+
+    await store.switchWalk({ current: 'park' });
+    expect(await store.hasWalkHistory()).toBe(true);
+
+    // Reopen and discard the draft -> back to false.
+    await store.switchWalk({ current: 'none', draftId: walk.id });
+    await store.clearWalk();
+    expect(await store.hasWalkHistory()).toBe(false);
+
+    // Recent export flips hasWalkHistory to true.
+    await store.saveRecentExport({
+      walk,
+      photos: [],
+      filename: 'HIST-1.pdf',
+      pdf: new Blob(['%PDF'], { type: 'application/pdf' }),
+    });
+    expect(await store.hasWalkHistory()).toBe(true);
+  });
 });
